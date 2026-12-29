@@ -1,6 +1,12 @@
 import { lengthToNote, SCALE_24 } from './scale.js';
 import { KarplusStrongSynth } from './karplusStrong.js';
-import { HandTracker, FINGERTIP_INDICES, HAND_CONNECTIONS } from './handTracker.js';
+import {
+  HandTracker,
+  FINGERTIP_INDICES,
+  ACTIVE_POINT_INDICES,
+  HAND_CONNECTIONS,
+  getFingerGroup,
+} from './handTracker.js';
 import { PersonSegmenter } from './personSegmenter.js';
 
 // --- DOM ---
@@ -200,19 +206,21 @@ function createHarpPreset() {
   metricStrings.textContent = String(strings.length);
 }
 
-// --- Detecção de cruzamento (dedo ou mouse) ---
-function checkFingerCrossing(fingerKey, curr, now) {
-  const prev = prevFingertips.get(fingerKey);
-  prevFingertips.set(fingerKey, { x: curr.x, y: curr.y, time: now });
+// --- Detecção de cruzamento (20 pontos por mão ou mouse) ---
+function checkFingerCrossing(pointKey, curr, now, cooldownGroupKey = pointKey, saveTrail = true) {
+  const prev = prevFingertips.get(pointKey);
+  prevFingertips.set(pointKey, { x: curr.x, y: curr.y, time: now });
 
-  // Atualiza rastro visual da ponta do dedo
-  let trail = fingertipTrails.get(fingerKey);
-  if (!trail) {
-    trail = [];
-    fingertipTrails.set(fingerKey, trail);
+  // Atualiza rastro visual nas pontas dos dedos (ou mouse)
+  if (saveTrail) {
+    let trail = fingertipTrails.get(pointKey);
+    if (!trail) {
+      trail = [];
+      fingertipTrails.set(pointKey, trail);
+    }
+    trail.push({ x: curr.x, y: curr.y });
+    if (trail.length > 8) trail.shift();
   }
-  trail.push({ x: curr.x, y: curr.y });
-  if (trail.length > 7) trail.shift();
 
   if (!prev) return;
   const dt = Math.max(4, now - prev.time); // ms
@@ -228,7 +236,8 @@ function checkFingerCrossing(fingerKey, curr, now) {
     // Evita re-tocar imediatamente após criar a corda
     if (now - str.createdAt < 220) continue;
 
-    const cdKey = `${str.id}_${fingerKey}`;
+    // Cooldown agrupado por dedo para os 4 pontos do mesmo dedo não dispararem 4x seguidas
+    const cdKey = `${str.id}_${cooldownGroupKey}`;
     const lastHit = pluckCooldowns.get(cdKey) || 0;
     if (now - lastHit < PLUCK_COOLDOWN_MS) continue;
 
@@ -240,7 +249,7 @@ function checkFingerCrossing(fingerKey, curr, now) {
   }
 }
 
-// --- Atualização das mãos (pinça dupla + dedilhado) ---
+// --- Atualização das mãos (pinça dupla + dedilhado com 20 pontos por mão) ---
 function processHands(hands, now) {
   const pinchingHands = hands.filter((h) => h.isPinching);
 
@@ -254,9 +263,9 @@ function processHands(hands, now) {
 
     // Enquanto cria a corda, apenas atualiza posições anteriores sem disparar notas
     for (const hand of hands) {
-      for (const tipIdx of FINGERTIP_INDICES) {
-        const pt = hand.points[tipIdx];
-        prevFingertips.set(`${hand.id}_${tipIdx}`, { x: pt.x, y: pt.y, time: now });
+      for (const ptIdx of ACTIVE_POINT_INDICES) {
+        const pt = hand.points[ptIdx];
+        prevFingertips.set(`${hand.id}_${ptIdx}`, { x: pt.x, y: pt.y, time: now });
       }
     }
     return;
@@ -268,13 +277,15 @@ function processHands(hands, now) {
     handDraft = null;
   }
 
-  // Verifica cruzamento das pontas dos dedos com todas as cordas no ar
+  // Verifica cruzamento de todos os 20 pontos ativos de cada mão com as cordas no ar
   const activeKeys = new Set();
   for (const hand of hands) {
-    for (const tipIdx of FINGERTIP_INDICES) {
-      const key = `${hand.id}_${tipIdx}`;
+    for (const ptIdx of ACTIVE_POINT_INDICES) {
+      const key = `${hand.id}_${ptIdx}`;
+      const groupKey = `${hand.id}_f${getFingerGroup(ptIdx)}`;
+      const isTip = FINGERTIP_INDICES.includes(ptIdx);
       activeKeys.add(key);
-      checkFingerCrossing(key, hand.points[tipIdx], now);
+      checkFingerCrossing(key, hand.points[ptIdx], now, groupKey, isTip);
     }
   }
 
@@ -534,6 +545,9 @@ function drawDraftString(draft) {
   ctx.restore();
 }
 
+// Cores neon vivas para os 5 dedos (polegar, indicador, médio, anelar, mínimo)
+const FINGER_COLORS = ['#fbbf24', '#38bdf8', '#34d399', '#f472b6', '#c084fc'];
+
 function drawHands(hands) {
   ctx.save();
 
@@ -545,8 +559,8 @@ function drawHands(hands) {
     for (let i = 1; i < trail.length; i++) {
       ctx.lineTo(trail[i].x, trail[i].y);
     }
-    ctx.strokeStyle = 'rgba(110, 231, 255, 0.32)';
-    ctx.lineWidth = 2;
+    ctx.strokeStyle = 'rgba(110, 231, 255, 0.45)';
+    ctx.lineWidth = 2.5;
     ctx.lineCap = 'round';
     ctx.stroke();
   }
@@ -554,11 +568,14 @@ function drawHands(hands) {
   for (const hand of hands) {
     const pts = hand.points;
 
-    // Esqueleto sutil dos 21 pontos
+    // Esqueleto nítido conectando os pontos da mão
     ctx.strokeStyle = hand.isPinching
-      ? 'rgba(167, 139, 250, 0.55)'
-      : 'rgba(148, 163, 184, 0.30)';
-    ctx.lineWidth = 1.5;
+      ? 'rgba(192, 132, 252, 0.85)'
+      : 'rgba(110, 231, 255, 0.55)';
+    ctx.lineWidth = 2.4;
+    ctx.lineCap = 'round';
+    ctx.shadowColor = hand.isPinching ? '#a855f7' : '#38bdf8';
+    ctx.shadowBlur = 8;
     ctx.beginPath();
     for (const [i, j] of HAND_CONNECTIONS) {
       ctx.moveTo(pts[i].x, pts[i].y);
@@ -566,29 +583,44 @@ function drawHands(hands) {
     }
     ctx.stroke();
 
-    // Articulações
-    for (let i = 0; i < pts.length; i++) {
-      const isTip = FINGERTIP_INDICES.includes(i);
+    // Base do pulso (índice 0)
+    ctx.shadowBlur = 0;
+    ctx.beginPath();
+    ctx.arc(pts[0].x, pts[0].y, 4.5, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(226, 232, 240, 0.75)';
+    ctx.fill();
+
+    // Todos os 20 pontos ativos de rastreio por mão (4 articulações x 5 dedos)
+    for (const idx of ACTIVE_POINT_INDICES) {
+      const pt = pts[idx];
+      const isTip = FINGERTIP_INDICES.includes(idx);
+      const group = getFingerGroup(idx);
+      const color = FINGER_COLORS[group] || '#6ee7ff';
+
+      // Anel/ponto colorido com glow
       ctx.beginPath();
-      ctx.arc(pts[i].x, pts[i].y, isTip ? 5 : 2.3, 0, Math.PI * 2);
-      ctx.fillStyle = isTip ? '#6ee7ff' : 'rgba(226, 232, 240, 0.5)';
-      if (isTip) {
-        ctx.shadowColor = '#6ee7ff';
-        ctx.shadowBlur = 10;
-      } else {
-        ctx.shadowBlur = 0;
-      }
+      ctx.arc(pt.x, pt.y, isTip ? 6.5 : 4.5, 0, Math.PI * 2);
+      ctx.fillStyle = color;
+      ctx.shadowColor = color;
+      ctx.shadowBlur = isTip ? 14 : 8;
+      ctx.fill();
+
+      // Núcleo branco para nitidez sobre qualquer fundo
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, isTip ? 2.6 : 1.7, 0, Math.PI * 2);
+      ctx.fillStyle = '#ffffff';
+      ctx.shadowBlur = 0;
       ctx.fill();
     }
 
     // Anel luminoso na pinça
     if (hand.isPinching) {
       ctx.beginPath();
-      ctx.arc(hand.pinchPoint.x, hand.pinchPoint.y, 13, 0, Math.PI * 2);
-      ctx.strokeStyle = '#c4b5fd';
-      ctx.lineWidth = 2.5;
-      ctx.shadowColor = '#a78bfa';
-      ctx.shadowBlur = 14;
+      ctx.arc(hand.pinchPoint.x, hand.pinchPoint.y, 15, 0, Math.PI * 2);
+      ctx.strokeStyle = '#e9d5ff';
+      ctx.lineWidth = 3;
+      ctx.shadowColor = '#a855f7';
+      ctx.shadowBlur = 18;
       ctx.stroke();
     }
   }

@@ -12,6 +12,20 @@ const HAND_MODEL_URL =
 
 // Índices dos 21 landmarks do MediaPipe Hands
 export const FINGERTIP_INDICES = [4, 8, 12, 16, 20];
+// 20 pontos ativos por mão (todas as 4 articulações de cada um dos 5 dedos)
+export const ACTIVE_POINT_INDICES = [
+  1, 2, 3, 4,       // Polegar
+  5, 6, 7, 8,       // Indicador
+  9, 10, 11, 12,    // Médio
+  13, 14, 15, 16,   // Anelar
+  17, 18, 19, 20,   // Mínimo
+];
+
+export function getFingerGroup(landmarkIdx) {
+  if (landmarkIdx <= 0) return -1;
+  return Math.floor((landmarkIdx - 1) / 4);
+}
+
 export const HAND_CONNECTIONS = [
   [0, 1], [1, 2], [2, 3], [3, 4],       // Polegar
   [0, 5], [5, 6], [6, 7], [7, 8],       // Indicador
@@ -46,9 +60,9 @@ export class HandTracker {
         },
         runningMode: 'VIDEO',
         numHands: 2,
-        minHandDetectionConfidence: 0.55,
-        minHandPresenceConfidence: 0.55,
-        minTrackingConfidence: 0.55,
+        minHandDetectionConfidence: 0.45,
+        minHandPresenceConfidence: 0.45,
+        minTrackingConfidence: 0.45,
       });
     } catch {
       // Fallback para CPU caso WebGL/GPU delegate não esteja disponível
@@ -59,9 +73,9 @@ export class HandTracker {
         },
         runningMode: 'VIDEO',
         numHands: 2,
-        minHandDetectionConfidence: 0.55,
-        minHandPresenceConfidence: 0.55,
-        minTrackingConfidence: 0.55,
+        minHandDetectionConfidence: 0.45,
+        minHandPresenceConfidence: 0.45,
+        minTrackingConfidence: 0.45,
       });
     }
   }
