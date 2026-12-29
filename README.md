@@ -9,12 +9,12 @@ Instrumento musical interativo de **cordas no ar** rodando 100% no navegador —
 
 ## Como funciona
 
-1. **Rastreamento das mãos:** [MediaPipe Hand Landmarker](https://developers.google.com/mediapipe/solutions/vision/hand_landmarker) do Google (`@mediapipe/tasks-vision`), rastreando **21 pontos por mão** em tempo real (~11 ms/quadro em GPU).
-2. **Criar cordas no ar:** faça uma **pinça (polegar + indicador) com ambas as mãos** para esticar uma corda; **solte** para fixá-la flutuando no ar.
+1. **Rastreamento das mãos:** [MediaPipe Hand Landmarker](https://developers.google.com/mediapipe/solutions/vision/hand_landmarker) do Google (`@mediapipe/tasks-vision`), rastreando **20 pontos ativos por mão** (todas as 4 articulações de cada dedo) em tempo real (~11 ms/quadro em GPU).
+2. **Criar e tocar cordas no ar:** faça **pinça com 1 mão** (ancora o início e estica a corda) ou **com as 2 mãos** — você pode **tocar a corda ao vivo com a outra mão enquanto ainda segura** e muda a nota pelo comprimento, ou **soltar** para fixar a corda no ar.
 3. **Afinação pelo comprimento:** quanto mais longa a corda, mais grave a nota — mapeamento logarítmico sobre **24 notas** da escala pentatônica menor japonesa (**C, D, E♭, G, A♭**, de `C2` até `G6`).
-4. **Dedilhado expressivo:** cruze qualquer corda com a ponta de um dedo para tocar. A **velocidade do dedo** controla tanto o **volume** quanto o **brilho** (filtro harmônico) do som.
+4. **Dedilhado expressivo:** cruze qualquer corda com os dedos para tocar. A **velocidade do movimento** controla tanto o **volume** quanto o **brilho** (filtro harmônico) do som.
 5. **Som 100% sintetizado (sem samples):** cada corda é gerada em tempo real com o algoritmo físico **Karplus-Strong (1983)** na **Web Audio API**, com delay fracionário (all-pass), posição do toque (comb filter), pan estéreo e reverb algorítmico sintético.
-6. **Gráficos em Canvas 2D:** cordas neon vibrantes com vibração multi-harmônica, partículas luminosas no ponto do toque e opção de **Fundo Preto** com recorte de pessoa em tempo real (MediaPipe `ImageSegmenter`).
+6. **Gráficos em Canvas 2D:** cordas neon grossas e vibrantes com vibração multi-harmônica, partículas luminosas no ponto do toque e opção de **Fundo Preto** com recorte de pessoa em tempo real (MediaPipe `ImageSegmenter`).
 
 ---
 
@@ -22,9 +22,10 @@ Instrumento musical interativo de **cordas no ar** rodando 100% no navegador —
 
 | Controle | Ação |
 | --- | --- |
-| **Pinça com as 2 mãos** | Estica uma nova corda e mostra a nota/frequência em tempo real |
+| **Pinça com 1 mão** | Ancora uma ponta no ar e estica a corda; toque com a outra mão enquanto segura! |
+| **Pinça com 2 mãos** | Estica uma corda entre as duas pinças (soltar 1 mão ancora aquela ponta) |
 | **Soltar a pinça** | Fixa a corda no ar |
-| **Cruzar a corda com o dedo** | Toca a nota (velocidade = volume + brilho) |
+| **Cruzar a corda com os dedos** | Toca a nota (20 pontos/mão; velocidade = volume + brilho) |
 | **Modo Mouse: ON** | Clique e arraste para criar cordas; passe o cursor para dedilhar |
 | **Criar Harpa (6)** | Cria 6 cordas prontas para começar a tocar imediatamente |
 | **Fundo Preto: ON/OFF** | Alterna entre câmera normal e recorte da pessoa sobre fundo preto |

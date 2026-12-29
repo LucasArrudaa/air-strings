@@ -111,8 +111,8 @@ export class HandTracker {
     for (let i = 0; i < rawHands.length; i++) {
       const lm = rawHands[i];
       const label = handednessList[i]?.[0]?.categoryName || `Hand${i}`;
-      // Como o vídeo é espelhado horizontalmente, mantemos uma chave estável por mão
-      const handKey = `${label}_${i}`;
+      // Chave estável por lateralidade (só usa sufixo se duas mãos vierem com o mesmo label)
+      const handKey = seenKeys.has(label) ? `${label}_${i}` : label;
       seenKeys.add(handKey);
 
       // Mapeia os 21 landmarks para pixels no canvas (espelhado em X, alinhado ao coverRect)

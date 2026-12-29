@@ -53,8 +53,8 @@ let nextStringId = 1;
 const strings = []; // Cordas fixadas no ar
 const particles = []; // Partículas luminosas ao tocar
 
-// Estado de criação de corda por pinça dupla (mãos) ou arraste (mouse)
-let handDraft = null; // { a, b, note, length }
+// Estado de criação/segura de corda por pinça (1 ou 2 mãos) ou arraste (mouse)
+let heldString = null; // Corda viva sendo segurada (pode ser tocada com a outra mão!)
 let mouseDraft = null; // { a, b, note, length }
 
 // Rastreamento da posição anterior das pontas dos dedos (e mouse)
@@ -207,7 +207,14 @@ function createHarpPreset() {
 }
 
 // --- Detecção de cruzamento (20 pontos por mão ou mouse) ---
-function checkFingerCrossing(pointKey, curr, now, cooldownGroupKey = pointKey, saveTrail = true) {
+function checkFingerCrossing(
+  pointKey,
+  curr,
+  now,
+  cooldownGroupKey = pointKey,
+  saveTrail = true,
+  extraTarget = null
+) {
   const prev = prevFingertips.get(pointKey);
   prevFingertips.set(pointKey, { x: curr.x, y: curr.y, time: now });
 
@@ -232,9 +239,10 @@ function checkFingerCrossing(pointKey, curr, now, cooldownGroupKey = pointKey, s
   // Mapeia velocidade típica de mão (0.15 .. 2.4 telas/s) para [0.12 .. 1.0]
   const velocity = Math.max(0.12, Math.min(1, (speedNorm - 0.08) / 2.0));
 
-  for (const str of strings) {
-    // Evita re-tocar imediatamente após criar a corda
-    if (now - str.createdAt < 220) continue;
+  const targets = extraTarget ? [...strings, extraTarget] : strings;
+  for (const str of targets) {
+    // Evita re-tocar imediatamente após fixar uma nova corda (mas libera a corda segurada ao vivo)
+    if (str !== extraTarget && now - str.createdAt < 220) continue;
 
     // Cooldown agrupado por dedo para os 4 pontos do mesmo dedo não dispararem 4x seguidas
     const cdKey = `${str.id}_${cooldownGroupKey}`;
@@ -249,43 +257,132 @@ function checkFingerCrossing(pointKey, curr, now, cooldownGroupKey = pointKey, s
   }
 }
 
-// --- Atualização das mãos (pinça dupla + dedilhado com 20 pontos por mão) ---
+function createHeldString(a, b, anchorHandId, dragHandId) {
+  const len = Math.hypot(b.x - a.x, b.y - a.y);
+  return {
+    id: nextStringId++,
+    a: { x: a.x, y: a.y },
+    b: { x: b.x, y: b.y },
+    length: len,
+    note: lengthToNote(len, width),
+    amp: 0,
+    phase: 0,
+    pluckPos: 0.5,
+    direction: 1,
+    glow: 0.9,
+    createdAt: performance.now(),
+    lastPluckedAt: 0,
+    anchorHandId,
+    dragHandId,
+  };
+}
+
+// --- Atualização das mãos (pinça com 1 ou 2 mãos + tocar ao vivo com a mão livre) ---
 function processHands(hands, now) {
+  const handById = new Map(hands.map((h) => [h.id, h]));
   const pinchingHands = hands.filter((h) => h.isPinching);
 
-  if (pinchingHands.length >= 2) {
-    // Pinça com ambas as mãos -> cria / estica corda no ar
-    const a = pinchingHands[0].pinchPoint;
-    const b = pinchingHands[1].pinchPoint;
-    const length = Math.hypot(b.x - a.x, b.y - a.y);
-    const note = lengthToNote(length, width);
-    handDraft = { a: { ...a }, b: { ...b }, length, note };
-
-    // Enquanto cria a corda, apenas atualiza posições anteriores sem disparar notas
-    for (const hand of hands) {
-      for (const ptIdx of ACTIVE_POINT_INDICES) {
-        const pt = hand.points[ptIdx];
-        prevFingertips.set(`${hand.id}_${ptIdx}`, { x: pt.x, y: pt.y, time: now });
+  if (!heldString) {
+    if (pinchingHands.length >= 2) {
+      // Pinça com as 2 mãos -> segura as duas pontas da corda
+      const h0 = pinchingHands[0];
+      const h1 = pinchingHands[1];
+      heldString = createHeldString(h0.pinchPoint, h1.pinchPoint, h0.id, h1.id);
+    } else if (pinchingHands.length === 1) {
+      // Pinça com 1 mão -> ancora ponto A no ar onde fechou a pinça e estica B com a mão
+      const h0 = pinchingHands[0];
+      heldString = createHeldString(h0.pinchPoint, h0.pinchPoint, null, h0.id);
+    }
+  } else {
+    // Atualiza ponta A (se uma mão estiver segurando A)
+    if (heldString.anchorHandId) {
+      const hA = handById.get(heldString.anchorHandId);
+      if (hA && hA.isPinching) {
+        heldString.a = { ...hA.pinchPoint };
+      } else {
+        // Soltou a mão de A -> ponta A fica ancorada no ar!
+        heldString.anchorHandId = null;
       }
     }
-    return;
+
+    // Atualiza ponta B (se uma mão estiver segurando B)
+    if (heldString.dragHandId) {
+      const hB = handById.get(heldString.dragHandId);
+      if (hB && hB.isPinching) {
+        heldString.b = { ...hB.pinchPoint };
+      } else {
+        // Soltou a mão de B -> se A ainda estiver segurada, troca para continuar segurando
+        heldString.dragHandId = null;
+      }
+    }
+
+    // Se a 2ª mão também fizer pinça enquanto 1 mão segura, passa a segurar a outra ponta
+    if (!heldString.anchorHandId && heldString.dragHandId) {
+      const otherPinch = pinchingHands.find((h) => h.id !== heldString.dragHandId);
+      if (otherPinch) {
+        heldString.anchorHandId = otherPinch.id;
+        heldString.a = { ...otherPinch.pinchPoint };
+      }
+    } else if (heldString.anchorHandId && !heldString.dragHandId) {
+      // Move a mão restante para dragHandId e ancora a outra ponta
+      const tempPt = heldString.a;
+      heldString.a = heldString.b;
+      heldString.b = tempPt;
+      heldString.dragHandId = heldString.anchorHandId;
+      heldString.anchorHandId = null;
+    }
+
+    // Atualiza comprimento e nota ao vivo
+    heldString.length = Math.hypot(
+      heldString.b.x - heldString.a.x,
+      heldString.b.y - heldString.a.y
+    );
+    heldString.note = lengthToNote(heldString.length, width);
+
+    // Se soltou todas as mãos -> fixa a corda no ar (ou descarta se curta demais)
+    if (!heldString.anchorHandId && !heldString.dragHandId) {
+      if (heldString.length >= MIN_STRING_LENGTH) {
+        const finalized = {
+          ...heldString,
+          createdAt: now,
+          anchorHandId: null,
+          dragHandId: null,
+        };
+        strings.push(finalized);
+        metricStrings.textContent = String(strings.length);
+        // Só dá um pluck suave de confirmação se não tiver acabado de ser tocada ao vivo
+        if (now - finalized.lastPluckedAt > 300) {
+          triggerPluck(finalized, 0.5, 0.34, 1);
+        }
+      }
+      heldString = null;
+    }
   }
 
-  // Se estava criando com 2 pinças e soltou -> fixa a corda no ar!
-  if (handDraft) {
-    addAirString(handDraft.a, handDraft.b, false);
-    handDraft = null;
-  }
-
-  // Verifica cruzamento de todos os 20 pontos ativos de cada mão com as cordas no ar
+  // Mãos livres (que NÃO estão segurando a corda) podem tocar todas as cordas — inclusive a heldString ao vivo!
   const activeKeys = new Set();
+  const playableHeld =
+    heldString && heldString.length >= MIN_STRING_LENGTH ? heldString : null;
+
   for (const hand of hands) {
+    const isHoldingHand =
+      heldString &&
+      (hand.id === heldString.anchorHandId || hand.id === heldString.dragHandId);
+
     for (const ptIdx of ACTIVE_POINT_INDICES) {
       const key = `${hand.id}_${ptIdx}`;
+      activeKeys.add(key);
+
+      if (isHoldingHand) {
+        // Apenas atualiza posição sem disparar notas com a própria mão que está segurando
+        const pt = hand.points[ptIdx];
+        prevFingertips.set(key, { x: pt.x, y: pt.y, time: now });
+        continue;
+      }
+
       const groupKey = `${hand.id}_f${getFingerGroup(ptIdx)}`;
       const isTip = FINGERTIP_INDICES.includes(ptIdx);
-      activeKeys.add(key);
-      checkFingerCrossing(key, hand.points[ptIdx], now, groupKey, isTip);
+      checkFingerCrossing(key, hand.points[ptIdx], now, groupKey, isTip, playableHeld);
     }
   }
 
@@ -682,7 +779,37 @@ function tick(now) {
     drawString(str, dtSec);
   }
 
-  drawDraftString(handDraft || mouseDraft);
+  if (heldString) {
+    if (heldString.length >= MIN_STRING_LENGTH) {
+      // Desenha a corda viva vibrando ao vivo enquanto você segura e toca com a outra mão
+      drawString(heldString, dtSec);
+      // Badge flutuante com a nota/frequência atual ao vivo
+      const { a, b, note } = heldString;
+      const color = `hsl(${note.hue}, 100%, 62%)`;
+      const midX = (a.x + b.x) * 0.5;
+      const midY = (a.y + b.y) * 0.5 - 26;
+      const label = `${note.name} · ${Math.round(note.freq)} Hz`;
+      ctx.save();
+      ctx.font = '700 13px ui-monospace, SFMono-Regular, Menlo, monospace';
+      const tw = ctx.measureText(label).width;
+      ctx.fillStyle = 'rgba(10, 14, 24, 0.86)';
+      ctx.beginPath();
+      ctx.roundRect(midX - tw / 2 - 10, midY - 13, tw + 20, 26, 8);
+      ctx.fill();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      ctx.fillStyle = '#ffffff';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(label, midX, midY);
+      ctx.restore();
+    } else {
+      drawDraftString(heldString);
+    }
+  }
+
+  drawDraftString(mouseDraft);
   drawParticles();
 
   if (cameraActive && latestHands.length > 0) {
@@ -739,7 +866,7 @@ function enableMouseMode(active) {
       'Modo Mouse: clique e arraste para esticar uma corda • passe o cursor sobre as cordas para dedilhar (velocidade = volume + brilho)';
   } else {
     hintText.textContent =
-      'Pinça com as 2 mãos = esticar corda • Soltar = fixar no ar • Cruzar com o dedo = tocar (velocidade = volume + brilho)';
+      'Pinça com 1 ou 2 mãos = esticar corda • Toque com a outra mão enquanto segura • Soltar = fixar no ar';
   }
 }
 
