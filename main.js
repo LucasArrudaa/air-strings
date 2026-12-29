@@ -403,14 +403,16 @@ function drawString(str, dtSec) {
   }
   str.glow = Math.max(0.28, str.glow - dtSec * 1.15);
 
-  const segments = 36;
-  const baseColor = `hsl(${note.hue}, 95%, 68%)`;
-  const coreColor = `hsl(${note.hue}, 100%, 90%)`;
+  const segments = 40;
+  const glowColor = `hsl(${note.hue}, 100%, 56%)`;
+  const bodyColor = `hsl(${note.hue}, 100%, 64%)`;
+  const coreColor = `hsl(${note.hue}, 100%, 92%)`;
 
   ctx.save();
   ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
 
-  // Camada 1: Glow externo
+  // Constrói o caminho vibrante da corda uma única vez
   ctx.beginPath();
   for (let i = 0; i <= segments; i++) {
     const u = i / segments;
@@ -428,39 +430,55 @@ function drawString(str, dtSec) {
     else ctx.lineTo(px, py);
   }
 
-  ctx.strokeStyle = baseColor;
-  ctx.globalAlpha = 0.35 + str.glow * 0.5;
-  ctx.lineWidth = 4 + str.glow * 6;
-  ctx.shadowColor = baseColor;
-  ctx.shadowBlur = 14 + str.glow * 22;
+  // Camada 1: Halo neon largo e intenso
+  ctx.strokeStyle = glowColor;
+  ctx.globalAlpha = 0.45 + str.glow * 0.45;
+  ctx.lineWidth = 12 + str.glow * 14;
+  ctx.shadowColor = glowColor;
+  ctx.shadowBlur = 24 + str.glow * 30;
   ctx.stroke();
 
-  // Camada 2: Núcleo brilhante da corda
-  ctx.globalAlpha = 0.95;
+  // Camada 2: Corpo grosso e super vivo da corda
+  ctx.globalAlpha = 0.98;
+  ctx.strokeStyle = bodyColor;
+  ctx.lineWidth = 6 + str.glow * 4.5;
+  ctx.shadowColor = glowColor;
+  ctx.shadowBlur = 12;
+  ctx.stroke();
+
+  // Camada 3: Núcleo luminoso central
+  ctx.globalAlpha = 1;
   ctx.strokeStyle = coreColor;
-  ctx.lineWidth = 1.6 + str.glow * 1.4;
-  ctx.shadowBlur = 6;
+  ctx.lineWidth = 2.6 + str.glow * 2;
+  ctx.shadowBlur = 4;
   ctx.stroke();
 
-  // Pinos luminosos nas extremidades da corda no ar
+  // Pinos luminosos maiores nas extremidades da corda no ar
   for (const pt of [a, b]) {
     ctx.beginPath();
-    ctx.arc(pt.x, pt.y, 4.5 + str.glow * 2, 0, Math.PI * 2);
+    ctx.arc(pt.x, pt.y, 7.5 + str.glow * 3, 0, Math.PI * 2);
+    ctx.fillStyle = bodyColor;
+    ctx.shadowColor = glowColor;
+    ctx.shadowBlur = 18;
+    ctx.fill();
+
+    ctx.beginPath();
+    ctx.arc(pt.x, pt.y, 3.8 + str.glow * 1.4, 0, Math.PI * 2);
     ctx.fillStyle = coreColor;
-    ctx.shadowColor = baseColor;
-    ctx.shadowBlur = 14;
+    ctx.shadowBlur = 0;
     ctx.fill();
   }
 
   // Etiqueta da nota no centro da corda
   const midX = (a.x + b.x) * 0.5;
   const midY = (a.y + b.y) * 0.5;
-  ctx.shadowBlur = 0;
-  ctx.font = '600 12px ui-monospace, SFMono-Regular, Menlo, monospace';
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.9)';
+  ctx.shadowBlur = 6;
+  ctx.font = '700 14px ui-monospace, SFMono-Regular, Menlo, monospace';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillStyle = `hsla(${note.hue}, 100%, 88%, ${0.48 + str.glow * 0.52})`;
-  ctx.fillText(note.name, midX + nx * 16, midY + ny * 16);
+  ctx.fillStyle = `hsla(${note.hue}, 100%, 82%, ${0.65 + str.glow * 0.35})`;
+  ctx.fillText(note.name, midX + nx * 22, midY + ny * 22);
 
   ctx.restore();
 }
@@ -469,25 +487,26 @@ function drawDraftString(draft) {
   if (!draft) return;
   const { a, b, length, note } = draft;
   const valid = length >= MIN_STRING_LENGTH;
-  const color = valid ? `hsl(${note.hue}, 95%, 70%)` : '#94a3b8';
+  const color = valid ? `hsl(${note.hue}, 100%, 62%)` : '#94a3b8';
 
   ctx.save();
-  ctx.setLineDash([8, 6]);
+  ctx.lineCap = 'round';
+  ctx.setLineDash([12, 8]);
   ctx.beginPath();
   ctx.moveTo(a.x, a.y);
   ctx.lineTo(b.x, b.y);
   ctx.strokeStyle = color;
-  ctx.lineWidth = 2.5;
+  ctx.lineWidth = 5.5;
   ctx.shadowColor = color;
-  ctx.shadowBlur = 16;
+  ctx.shadowBlur = 22;
   ctx.stroke();
   ctx.setLineDash([]);
 
   for (const pt of [a, b]) {
     ctx.beginPath();
-    ctx.arc(pt.x, pt.y, 8, 0, Math.PI * 2);
+    ctx.arc(pt.x, pt.y, 10, 0, Math.PI * 2);
     ctx.strokeStyle = color;
-    ctx.lineWidth = 2;
+    ctx.lineWidth = 3;
     ctx.stroke();
   }
 

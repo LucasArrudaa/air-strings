@@ -3,7 +3,8 @@
 
 const SCALE_INTERVALS = [0, 2, 3, 7, 8];
 const NOTE_NAMES = ['C', 'D', 'E♭', 'G', 'A♭'];
-const NOTE_HUES = [192, 215, 255, 290, 330]; // Paleta ciano -> índigo -> violeta -> magenta
+// Paleta neon viva: Ciano elétrico, Amarelo-ouro, Magenta choque, Verde-esmeralda, Violeta neon
+const NOTE_HUES = [188, 48, 328, 148, 272];
 
 function midiToFreq(midi) {
   return 440 * Math.pow(2, (midi - 69) / 12);
