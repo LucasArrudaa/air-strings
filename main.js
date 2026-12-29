@@ -335,8 +335,24 @@ canvas.addEventListener('pointerleave', () => {
 
 // --- Renderização Canvas 2D ---
 function drawBackground() {
-  // Fundo sutil semi-transparente para destacar o vídeo da webcam e as cordas neon
   ctx.clearRect(0, 0, width, height);
+
+  if (cameraActive) {
+    // Vinheta bem sutil apenas nas bordas para não escurecer a câmera
+    const grad = ctx.createRadialGradient(
+      width * 0.5,
+      height * 0.5,
+      Math.min(width, height) * 0.35,
+      width * 0.5,
+      height * 0.5,
+      Math.max(width, height) * 0.8
+    );
+    grad.addColorStop(0, 'rgba(0, 0, 0, 0)');
+    grad.addColorStop(1, 'rgba(4, 6, 12, 0.22)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, width, height);
+    return;
+  }
 
   const grad = ctx.createRadialGradient(
     width * 0.5,
@@ -346,13 +362,8 @@ function drawBackground() {
     height * 0.5,
     Math.max(width, height) * 0.75
   );
-  if (cameraActive) {
-    grad.addColorStop(0, 'rgba(8, 12, 24, 0.20)');
-    grad.addColorStop(1, 'rgba(4, 6, 12, 0.68)');
-  } else {
-    grad.addColorStop(0, '#0d1324');
-    grad.addColorStop(1, '#05070e');
-  }
+  grad.addColorStop(0, '#0d1324');
+  grad.addColorStop(1, '#05070e');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, width, height);
 }
