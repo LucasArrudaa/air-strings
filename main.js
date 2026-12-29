@@ -37,8 +37,8 @@ let height = window.innerHeight;
 let dpr = Math.min(window.devicePixelRatio || 1, 2);
 
 let cameraActive = false;
-let blackBgMode = true;
-let videoOpacity = 0.95;
+let blackBgMode = false;
+let videoOpacity = 1;
 let mouseMode = false;
 let latestHands = [];
 let smoothInferenceMs = 0;
@@ -686,16 +686,11 @@ async function startCamera() {
     video.srcObject = stream;
     await video.play();
 
-    await Promise.all([
-      tracker.init((msg) => setStatus(msg, 'loading')),
-      segmenter.init().catch((segErr) => {
-        console.warn('Selfie Segmenter indisponível:', segErr);
-      }),
-    ]);
+    await tracker.init((msg) => setStatus(msg, 'loading'));
 
     cameraActive = true;
     btnCamera.textContent = 'Câmera Ativa';
-    setStatus('MediaPipe Hands + Fundo Preto ativo', 'live');
+    setStatus('MediaPipe Hand Landmarker ativo (21 pts/mão)', 'live');
   } catch (err) {
     console.error(err);
     setStatus(`Webcam indisponível (${err.name}). Usando modo Mouse.`, 'idle');
@@ -729,12 +724,28 @@ btnCamera.addEventListener('click', () => {
   if (!cameraActive) startCamera();
 });
 
-btnBlackBg.addEventListener('click', () => {
+btnBlackBg.addEventListener('click', async () => {
   blackBgMode = !blackBgMode;
   btnBlackBg.textContent = `Fundo Preto: ${blackBgMode ? 'ON' : 'OFF'}`;
   btnBlackBg.classList.toggle('btn-primary', blackBgMode);
-  if (!blackBgMode) {
+  if (blackBgMode) {
+    await segmenter.init((msg) => setStatus(msg, 'loading')).catch((err) => {
+      console.warn('Selfie Segmenter indisponível:', err);
+      blackBgMode = false;
+      btnBlackBg.textContent = 'Fundo Preto: OFF';
+      btnBlackBg.classList.remove('btn-primary');
+    });
+    if (cameraActive) {
+      setStatus(
+        blackBgMode ? 'MediaPipe Hands + Fundo Preto ativo' : 'MediaPipe Hand Landmarker ativo (21 pts/mão)',
+        'live'
+      );
+    }
+  } else {
     video.style.visibility = 'visible';
+    if (cameraActive) {
+      setStatus('MediaPipe Hand Landmarker ativo (21 pts/mão)', 'live');
+    }
   }
 });
 
