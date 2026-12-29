@@ -1,0 +1,708 @@
+import { lengthToNote, SCALE_24 } from './scale.js';
+import { KarplusStrongSynth } from './karplusStrong.js';
+import { HandTracker, FINGERTIP_INDICES, HAND_CONNECTIONS } from './handTracker.js';
+
+// --- DOM ---
+const video = document.getElementById('webcam');
+const canvas = document.getElementById('stage');
+const ctx = canvas.getContext('2d');
+
+const statusDot = document.getElementById('status-dot');
+const statusText = document.getElementById('status-text');
+const metricMs = document.getElementById('metric-ms');
+const metricStrings = document.getElementById('metric-strings');
+const metricNote = document.getElementById('metric-note');
+const hintText = document.getElementById('hint-text');
+
+const overlay = document.getElementById('start-overlay');
+const btnStartCamera = document.getElementById('btn-start-camera');
+const btnStartMouse = document.getElementById('btn-start-mouse');
+const btnCamera = document.getElementById('btn-camera');
+const btnMouse = document.getElementById('btn-mouse');
+const btnPreset = document.getElementById('btn-preset');
+const btnUndo = document.getElementById('btn-undo');
+const btnClear = document.getElementById('btn-clear');
+const videoOpacitySlider = document.getElementById('video-opacity');
+const reverbSlider = document.getElementById('reverb-mix');
+
+// --- Estado global ---
+const synth = new KarplusStrongSynth();
+const tracker = new HandTracker();
+
+let width = window.innerWidth;
+let height = window.innerHeight;
+let dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+let cameraActive = false;
+let mouseMode = false;
+let latestHands = [];
+let smoothInferenceMs = 0;
+
+let nextStringId = 1;
+const strings = []; // Cordas fixadas no ar
+const particles = []; // Partículas luminosas ao tocar
+
+// Estado de criação de corda por pinça dupla (mãos) ou arraste (mouse)
+let handDraft = null; // { a, b, note, length }
+let mouseDraft = null; // { a, b, note, length }
+
+// Rastreamento da posição anterior das pontas dos dedos (e mouse)
+const prevFingertips = new Map(); // fingerKey -> { x, y, time }
+const fingertipTrails = new Map(); // fingerKey -> Array<{ x, y }>
+const pluckCooldowns = new Map(); // `${stringId}_${fingerKey}` -> timestamp
+
+const MIN_STRING_LENGTH = 64;
+const PLUCK_COOLDOWN_MS = 95;
+
+// --- Resize ---
+function resize() {
+  width = window.innerWidth;
+  height = window.innerHeight;
+  dpr = Math.min(window.devicePixelRatio || 1, 2);
+  canvas.width = Math.floor(width * dpr);
+  canvas.height = Math.floor(height * dpr);
+  canvas.style.width = `${width}px`;
+  canvas.style.height = `${height}px`;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+window.addEventListener('resize', resize);
+resize();
+
+// --- Utilitários geométricos ---
+function cross2D(ax, ay, bx, by) {
+  return ax * by - ay * bx;
+}
+
+/**
+ * Testa interseção entre o segmento P1->P2 (movimento do dedo) e A->B (corda).
+ * Retorna { u, x, y, side } onde u ∈ [0, 1] é a posição ao longo da corda A->B.
+ */
+function intersectSegments(p1, p2, a, b) {
+  const rx = p2.x - p1.x;
+  const ry = p2.y - p1.y;
+  const sx = b.x - a.x;
+  const sy = b.y - a.y;
+
+  const denom = cross2D(rx, ry, sx, sy);
+  if (Math.abs(denom) < 1e-6) return null;
+
+  const qpx = a.x - p1.x;
+  const qpy = a.y - p1.y;
+
+  const t = cross2D(qpx, qpy, sx, sy) / denom; // posição no movimento do dedo
+  const u = cross2D(qpx, qpy, rx, ry) / denom; // posição ao longo da corda
+
+  if (t >= 0 && t <= 1 && u >= 0.02 && u <= 0.98) {
+    return {
+      u,
+      x: a.x + u * sx,
+      y: a.y + u * sy,
+      side: denom > 0 ? 1 : -1,
+    };
+  }
+  return null;
+}
+
+// --- Gestão de cordas ---
+function addAirString(a, b, silent = false) {
+  const len = Math.hypot(b.x - a.x, b.y - a.y);
+  if (len < MIN_STRING_LENGTH) return null;
+
+  const note = lengthToNote(len, width);
+  const str = {
+    id: nextStringId++,
+    a: { x: a.x, y: a.y },
+    b: { x: b.x, y: b.y },
+    length: len,
+    note,
+    // Estado de vibração visual
+    amp: 0,
+    phase: 0,
+    pluckPos: 0.5,
+    direction: 1,
+    glow: 0.85,
+    createdAt: performance.now(),
+    lastPluckedAt: 0,
+  };
+
+  strings.push(str);
+  metricStrings.textContent = String(strings.length);
+
+  if (!silent) {
+    triggerPluck(str, 0.5, 0.34, 1);
+  }
+  return str;
+}
+
+function triggerPluck(str, pluckPos, velocity, direction = 1) {
+  const now = performance.now();
+  const vel = Math.max(0.12, Math.min(1, velocity));
+
+  // Pan estéreo baseado no centro da corda na tela
+  const midX = (str.a.x + str.b.x) * 0.5;
+  const pan = (midX / Math.max(1, width)) * 2 - 1;
+
+  synth.pluck(str.note.freq, {
+    velocity: vel,
+    pluckPos: Math.max(0.08, Math.min(0.92, pluckPos)),
+    pan,
+  });
+
+  // Atualiza animação de vibração da corda
+  str.amp = Math.min(34, 7 + vel * 26);
+  str.phase = 0;
+  str.pluckPos = pluckPos;
+  str.direction = direction;
+  str.glow = 1;
+  str.lastPluckedAt = now;
+
+  metricNote.textContent = `${str.note.name} (${Math.round(str.note.freq)} Hz)`;
+
+  // Emite partículas luminosas no ponto do dedilhado
+  const hitX = str.a.x + (str.b.x - str.a.x) * pluckPos;
+  const hitY = str.a.y + (str.b.y - str.a.y) * pluckPos;
+  const count = Math.floor(6 + vel * 14);
+  for (let i = 0; i < count; i++) {
+    const angle = Math.random() * Math.PI * 2;
+    const speed = (0.8 + Math.random() * 2.8) * (0.5 + vel);
+    particles.push({
+      x: hitX,
+      y: hitY,
+      vx: Math.cos(angle) * speed,
+      vy: Math.sin(angle) * speed,
+      life: 1,
+      decay: 0.02 + Math.random() * 0.025,
+      radius: 1.5 + Math.random() * 2.5,
+      hue: str.note.hue,
+    });
+  }
+}
+
+function createHarpPreset() {
+  synth.init();
+  strings.length = 0;
+  // Cria 6 cordas em leque com comprimentos diferentes (6 notas graves -> agudas)
+  const count = 6;
+  const startY = height * 0.24;
+  const endY = height * 0.76;
+  for (let i = 0; i < count; i++) {
+    const t = i / (count - 1);
+    const y = startY + t * (endY - startY);
+    const span = width * (0.58 - t * 0.34);
+    const cx = width * 0.5;
+    addAirString({ x: cx - span / 2, y }, { x: cx + span / 2, y }, true);
+  }
+  metricStrings.textContent = String(strings.length);
+}
+
+// --- Detecção de cruzamento (dedo ou mouse) ---
+function checkFingerCrossing(fingerKey, curr, now) {
+  const prev = prevFingertips.get(fingerKey);
+  prevFingertips.set(fingerKey, { x: curr.x, y: curr.y, time: now });
+
+  // Atualiza rastro visual da ponta do dedo
+  let trail = fingertipTrails.get(fingerKey);
+  if (!trail) {
+    trail = [];
+    fingertipTrails.set(fingerKey, trail);
+  }
+  trail.push({ x: curr.x, y: curr.y });
+  if (trail.length > 7) trail.shift();
+
+  if (!prev) return;
+  const dt = Math.max(4, now - prev.time); // ms
+  const dist = Math.hypot(curr.x - prev.x, curr.y - prev.y);
+  if (dist < 1.5 || dt > 180) return;
+
+  // Velocidade normalizada em larguras-de-tela por segundo
+  const speedNorm = (dist / Math.max(1, width)) / (dt / 1000);
+  // Mapeia velocidade típica de mão (0.15 .. 2.4 telas/s) para [0.12 .. 1.0]
+  const velocity = Math.max(0.12, Math.min(1, (speedNorm - 0.08) / 2.0));
+
+  for (const str of strings) {
+    // Evita re-tocar imediatamente após criar a corda
+    if (now - str.createdAt < 220) continue;
+
+    const cdKey = `${str.id}_${fingerKey}`;
+    const lastHit = pluckCooldowns.get(cdKey) || 0;
+    if (now - lastHit < PLUCK_COOLDOWN_MS) continue;
+
+    const hit = intersectSegments(prev, curr, str.a, str.b);
+    if (hit) {
+      pluckCooldowns.set(cdKey, now);
+      triggerPluck(str, hit.u, velocity, hit.side);
+    }
+  }
+}
+
+// --- Atualização das mãos (pinça dupla + dedilhado) ---
+function processHands(hands, now) {
+  const pinchingHands = hands.filter((h) => h.isPinching);
+
+  if (pinchingHands.length >= 2) {
+    // Pinça com ambas as mãos -> cria / estica corda no ar
+    const a = pinchingHands[0].pinchPoint;
+    const b = pinchingHands[1].pinchPoint;
+    const length = Math.hypot(b.x - a.x, b.y - a.y);
+    const note = lengthToNote(length, width);
+    handDraft = { a: { ...a }, b: { ...b }, length, note };
+
+    // Enquanto cria a corda, apenas atualiza posições anteriores sem disparar notas
+    for (const hand of hands) {
+      for (const tipIdx of FINGERTIP_INDICES) {
+        const pt = hand.points[tipIdx];
+        prevFingertips.set(`${hand.id}_${tipIdx}`, { x: pt.x, y: pt.y, time: now });
+      }
+    }
+    return;
+  }
+
+  // Se estava criando com 2 pinças e soltou -> fixa a corda no ar!
+  if (handDraft) {
+    addAirString(handDraft.a, handDraft.b, false);
+    handDraft = null;
+  }
+
+  // Verifica cruzamento das pontas dos dedos com todas as cordas no ar
+  const activeKeys = new Set();
+  for (const hand of hands) {
+    for (const tipIdx of FINGERTIP_INDICES) {
+      const key = `${hand.id}_${tipIdx}`;
+      activeKeys.add(key);
+      checkFingerCrossing(key, hand.points[tipIdx], now);
+    }
+  }
+
+  // Remove rastros de dedos que sumiram da câmera
+  for (const key of prevFingertips.keys()) {
+    if (!key.startsWith('mouse_') && !activeKeys.has(key)) {
+      prevFingertips.delete(key);
+      fingertipTrails.delete(key);
+    }
+  }
+}
+
+// --- Modo Mouse / Toque (fallback ou complementar) ---
+function getPointerPos(e) {
+  const rect = canvas.getBoundingClientRect();
+  return {
+    x: e.clientX - rect.left,
+    y: e.clientY - rect.top,
+  };
+}
+
+canvas.addEventListener('pointerdown', (e) => {
+  if (!mouseMode) return;
+  synth.init();
+  const pos = getPointerPos(e);
+  mouseDraft = {
+    a: pos,
+    b: { ...pos },
+    length: 0,
+    note: SCALE_24[SCALE_24.length - 1],
+  };
+  canvas.setPointerCapture(e.pointerId);
+});
+
+canvas.addEventListener('pointermove', (e) => {
+  if (!mouseMode) return;
+  const pos = getPointerPos(e);
+  const now = performance.now();
+
+  if (mouseDraft) {
+    mouseDraft.b = pos;
+    mouseDraft.length = Math.hypot(pos.x - mouseDraft.a.x, pos.y - mouseDraft.a.y);
+    mouseDraft.note = lengthToNote(mouseDraft.length, width);
+    prevFingertips.set('mouse_0', { x: pos.x, y: pos.y, time: now });
+  } else {
+    checkFingerCrossing('mouse_0', pos, now);
+  }
+});
+
+canvas.addEventListener('pointerup', (e) => {
+  if (!mouseMode || !mouseDraft) return;
+  addAirString(mouseDraft.a, mouseDraft.b, false);
+  mouseDraft = null;
+  if (canvas.hasPointerCapture(e.pointerId)) {
+    canvas.releasePointerCapture(e.pointerId);
+  }
+});
+
+canvas.addEventListener('pointerleave', () => {
+  prevFingertips.delete('mouse_0');
+  fingertipTrails.delete('mouse_0');
+});
+
+// --- Renderização Canvas 2D ---
+function drawBackground() {
+  // Fundo sutil semi-transparente para destacar o vídeo da webcam e as cordas neon
+  ctx.clearRect(0, 0, width, height);
+
+  const grad = ctx.createRadialGradient(
+    width * 0.5,
+    height * 0.45,
+    width * 0.08,
+    width * 0.5,
+    height * 0.5,
+    Math.max(width, height) * 0.75
+  );
+  if (cameraActive) {
+    grad.addColorStop(0, 'rgba(8, 12, 24, 0.20)');
+    grad.addColorStop(1, 'rgba(4, 6, 12, 0.68)');
+  } else {
+    grad.addColorStop(0, '#0d1324');
+    grad.addColorStop(1, '#05070e');
+  }
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, width, height);
+}
+
+function drawString(str, dtSec) {
+  const { a, b, note } = str;
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const len = Math.max(1, str.length);
+  // Vetor normal perpendicular à corda
+  const nx = -dy / len;
+  const ny = dx / len;
+
+  // Atualiza física visual da vibração
+  if (str.amp > 0.05) {
+    // Frequência visual proporcional à nota (mais agudo vibra mais rápido)
+    const visualFreq = 26 + (note.index / 23) * 44;
+    str.phase += dtSec * visualFreq;
+    str.amp *= Math.pow(0.08, dtSec); // Amortecimento exponencial suave
+  } else {
+    str.amp = 0;
+  }
+  str.glow = Math.max(0.28, str.glow - dtSec * 1.15);
+
+  const segments = 36;
+  const baseColor = `hsl(${note.hue}, 95%, 68%)`;
+  const coreColor = `hsl(${note.hue}, 100%, 90%)`;
+
+  ctx.save();
+  ctx.lineCap = 'round';
+
+  // Camada 1: Glow externo
+  ctx.beginPath();
+  for (let i = 0; i <= segments; i++) {
+    const u = i / segments;
+    let disp = 0;
+    if (str.amp > 0.05) {
+      // Sobreposição de 3 harmônicos da corda presa nas extremidades
+      const m1 = Math.sin(Math.PI * u) * Math.sin(str.phase);
+      const m2 = 0.35 * Math.sin(2 * Math.PI * u) * Math.sin(str.phase * 2.02 + 0.6);
+      const m3 = 0.14 * Math.sin(3 * Math.PI * u) * Math.sin(str.phase * 3.05 + 1.2);
+      disp = str.amp * str.direction * (m1 + m2 + m3);
+    }
+    const px = a.x + dx * u + nx * disp;
+    const py = a.y + dy * u + ny * disp;
+    if (i === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+
+  ctx.strokeStyle = baseColor;
+  ctx.globalAlpha = 0.35 + str.glow * 0.5;
+  ctx.lineWidth = 4 + str.glow * 6;
+  ctx.shadowColor = baseColor;
+  ctx.shadowBlur = 14 + str.glow * 22;
+  ctx.stroke();
+
+  // Camada 2: Núcleo brilhante da corda
+  ctx.globalAlpha = 0.95;
+  ctx.strokeStyle = coreColor;
+  ctx.lineWidth = 1.6 + str.glow * 1.4;
+  ctx.shadowBlur = 6;
+  ctx.stroke();
+
+  // Pinos luminosos nas extremidades da corda no ar
+  for (const pt of [a, b]) {
+    ctx.beginPath();
+    ctx.arc(pt.x, pt.y, 4.5 + str.glow * 2, 0, Math.PI * 2);
+    ctx.fillStyle = coreColor;
+    ctx.shadowColor = baseColor;
+    ctx.shadowBlur = 14;
+    ctx.fill();
+  }
+
+  // Etiqueta da nota no centro da corda
+  const midX = (a.x + b.x) * 0.5;
+  const midY = (a.y + b.y) * 0.5;
+  ctx.shadowBlur = 0;
+  ctx.font = '600 12px ui-monospace, SFMono-Regular, Menlo, monospace';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = `hsla(${note.hue}, 100%, 88%, ${0.48 + str.glow * 0.52})`;
+  ctx.fillText(note.name, midX + nx * 16, midY + ny * 16);
+
+  ctx.restore();
+}
+
+function drawDraftString(draft) {
+  if (!draft) return;
+  const { a, b, length, note } = draft;
+  const valid = length >= MIN_STRING_LENGTH;
+  const color = valid ? `hsl(${note.hue}, 95%, 70%)` : '#94a3b8';
+
+  ctx.save();
+  ctx.setLineDash([8, 6]);
+  ctx.beginPath();
+  ctx.moveTo(a.x, a.y);
+  ctx.lineTo(b.x, b.y);
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 2.5;
+  ctx.shadowColor = color;
+  ctx.shadowBlur = 16;
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  for (const pt of [a, b]) {
+    ctx.beginPath();
+    ctx.arc(pt.x, pt.y, 8, 0, Math.PI * 2);
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+  }
+
+  // Badge com nota e frequência em tempo real
+  const midX = (a.x + b.x) * 0.5;
+  const midY = (a.y + b.y) * 0.5 - 22;
+  const label = valid
+    ? `${note.name} · ${Math.round(note.freq)} Hz`
+    : 'Afaste mais as mãos';
+
+  ctx.font = '700 13px ui-monospace, SFMono-Regular, Menlo, monospace';
+  const tw = ctx.measureText(label).width;
+  ctx.fillStyle = 'rgba(10, 14, 24, 0.84)';
+  ctx.beginPath();
+  ctx.roundRect(midX - tw / 2 - 10, midY - 13, tw + 20, 26, 8);
+  ctx.fill();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1;
+  ctx.stroke();
+
+  ctx.fillStyle = '#ffffff';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(label, midX, midY);
+  ctx.restore();
+}
+
+function drawHands(hands) {
+  ctx.save();
+
+  // Rastros das pontas dos dedos
+  for (const trail of fingertipTrails.values()) {
+    if (trail.length < 2) continue;
+    ctx.beginPath();
+    ctx.moveTo(trail[0].x, trail[0].y);
+    for (let i = 1; i < trail.length; i++) {
+      ctx.lineTo(trail[i].x, trail[i].y);
+    }
+    ctx.strokeStyle = 'rgba(110, 231, 255, 0.32)';
+    ctx.lineWidth = 2;
+    ctx.lineCap = 'round';
+    ctx.stroke();
+  }
+
+  for (const hand of hands) {
+    const pts = hand.points;
+
+    // Esqueleto sutil dos 21 pontos
+    ctx.strokeStyle = hand.isPinching
+      ? 'rgba(167, 139, 250, 0.55)'
+      : 'rgba(148, 163, 184, 0.30)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    for (const [i, j] of HAND_CONNECTIONS) {
+      ctx.moveTo(pts[i].x, pts[i].y);
+      ctx.lineTo(pts[j].x, pts[j].y);
+    }
+    ctx.stroke();
+
+    // Articulações
+    for (let i = 0; i < pts.length; i++) {
+      const isTip = FINGERTIP_INDICES.includes(i);
+      ctx.beginPath();
+      ctx.arc(pts[i].x, pts[i].y, isTip ? 5 : 2.3, 0, Math.PI * 2);
+      ctx.fillStyle = isTip ? '#6ee7ff' : 'rgba(226, 232, 240, 0.5)';
+      if (isTip) {
+        ctx.shadowColor = '#6ee7ff';
+        ctx.shadowBlur = 10;
+      } else {
+        ctx.shadowBlur = 0;
+      }
+      ctx.fill();
+    }
+
+    // Anel luminoso na pinça
+    if (hand.isPinching) {
+      ctx.beginPath();
+      ctx.arc(hand.pinchPoint.x, hand.pinchPoint.y, 13, 0, Math.PI * 2);
+      ctx.strokeStyle = '#c4b5fd';
+      ctx.lineWidth = 2.5;
+      ctx.shadowColor = '#a78bfa';
+      ctx.shadowBlur = 14;
+      ctx.stroke();
+    }
+  }
+
+  ctx.restore();
+}
+
+function drawParticles() {
+  ctx.save();
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.x += p.vx;
+    p.y += p.vy;
+    p.vx *= 0.96;
+    p.vy *= 0.96;
+    p.life -= p.decay;
+
+    if (p.life <= 0) {
+      particles.splice(i, 1);
+      continue;
+    }
+
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, p.radius * p.life, 0, Math.PI * 2);
+    ctx.fillStyle = `hsla(${p.hue}, 100%, 78%, ${p.life})`;
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+// --- Loop principal ---
+let lastFrameTime = performance.now();
+
+function tick(now) {
+  const dtSec = Math.min(0.05, (now - lastFrameTime) / 1000);
+  lastFrameTime = now;
+
+  if (cameraActive) {
+    const res = tracker.detect(video, width, height);
+    if (res.updated && res.hands) {
+      latestHands = res.hands;
+      smoothInferenceMs = smoothInferenceMs
+        ? smoothInferenceMs * 0.85 + res.inferenceMs * 0.15
+        : res.inferenceMs;
+      metricMs.textContent = `${smoothInferenceMs.toFixed(1)} ms`;
+      processHands(latestHands, now);
+    }
+  }
+
+  drawBackground();
+
+  for (const str of strings) {
+    drawString(str, dtSec);
+  }
+
+  drawDraftString(handDraft || mouseDraft);
+  drawParticles();
+
+  if (cameraActive && latestHands.length > 0) {
+    drawHands(latestHands);
+  }
+
+  requestAnimationFrame(tick);
+}
+requestAnimationFrame(tick);
+
+// --- Controles & Câmera ---
+function setStatus(text, mode = 'idle') {
+  statusText.textContent = text;
+  statusDot.className = 'dot';
+  if (mode === 'live') statusDot.classList.add('live');
+  if (mode === 'loading') statusDot.classList.add('loading');
+}
+
+async function startCamera() {
+  synth.init();
+  overlay.classList.add('hidden');
+  setStatus('Solicitando acesso à webcam...', 'loading');
+
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: {
+        width: { ideal: 1280 },
+        height: { ideal: 720 },
+        facingMode: 'user',
+      },
+      audio: false,
+    });
+    video.srcObject = stream;
+    await video.play();
+
+    await tracker.init((msg) => setStatus(msg, 'loading'));
+    cameraActive = true;
+    btnCamera.textContent = 'Câmera Ativa';
+    setStatus('MediaPipe Hand Landmarker ativo (21 pts/mão)', 'live');
+  } catch (err) {
+    console.error(err);
+    setStatus(`Webcam indisponível (${err.name}). Usando modo Mouse.`, 'idle');
+    enableMouseMode(true);
+  }
+}
+
+function enableMouseMode(active) {
+  mouseMode = active;
+  btnMouse.textContent = `Modo Mouse: ${mouseMode ? 'ON' : 'OFF'}`;
+  btnMouse.classList.toggle('btn-primary', mouseMode);
+  if (mouseMode) {
+    hintText.textContent =
+      'Modo Mouse: clique e arraste para esticar uma corda • passe o cursor sobre as cordas para dedilhar (velocidade = volume + brilho)';
+  } else {
+    hintText.textContent =
+      'Pinça com as 2 mãos = esticar corda • Soltar = fixar no ar • Cruzar com o dedo = tocar (velocidade = volume + brilho)';
+  }
+}
+
+btnStartCamera.addEventListener('click', startCamera);
+btnStartMouse.addEventListener('click', () => {
+  synth.init();
+  overlay.classList.add('hidden');
+  enableMouseMode(true);
+  setStatus('Modo Mouse/Toque ativo (Karplus-Strong)', 'live');
+  createHarpPreset();
+});
+
+btnCamera.addEventListener('click', () => {
+  if (!cameraActive) startCamera();
+});
+
+btnMouse.addEventListener('click', () => {
+  synth.init();
+  enableMouseMode(!mouseMode);
+});
+
+btnPreset.addEventListener('click', createHarpPreset);
+
+btnUndo.addEventListener('click', () => {
+  strings.pop();
+  metricStrings.textContent = String(strings.length);
+});
+
+btnClear.addEventListener('click', () => {
+  strings.length = 0;
+  metricStrings.textContent = '0';
+});
+
+videoOpacitySlider.addEventListener('input', (e) => {
+  video.style.opacity = String(Number(e.target.value) / 100);
+});
+
+reverbSlider.addEventListener('input', (e) => {
+  synth.setReverbMix(Number(e.target.value) / 100);
+});
+
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'c' || e.key === 'C') {
+    strings.length = 0;
+    metricStrings.textContent = '0';
+  } else if (e.key === 'z' || e.key === 'Z') {
+    strings.pop();
+    metricStrings.textContent = String(strings.length);
+  }
+});

@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Air Strings — Harpa no Ar (MediaPipe + Karplus-Strong)</title>
+  <link rel="stylesheet" href="./style.css" />
+</head>
+<body>
+  <div id="app">
+    <video id="webcam" autoplay playsinline muted></video>
+    <canvas id="stage"></canvas>
+
+    <!-- HUD Superior -->
+    <header class="hud-top">
+      <div class="brand">
+        <span class="dot" id="status-dot"></span>
+        <div>
+          <h1>Air Strings</h1>
+          <p id="status-text">Pronto para iniciar</p>
+        </div>
+      </div>
+
+      <div class="metrics">
+        <div class="metric">
+          <span class="label">Rastreamento</span>
+          <span class="value" id="metric-ms">-- ms</span>
+        </div>
+        <div class="metric">
+          <span class="label">Cordas</span>
+          <span class="value" id="metric-strings">0</span>
+        </div>
+        <div class="metric">
+          <span class="label">Última Nota</span>
+          <span class="value" id="metric-note">--</span>
+        </div>
+      </div>
+    </header>
+
+    <!-- Controles Inferiores -->
+    <footer class="hud-bottom">
+      <div class="controls">
+        <button id="btn-camera" class="btn btn-primary">Ativar Câmera</button>
+        <button id="btn-mouse" class="btn">Modo Mouse: OFF</button>
+        <button id="btn-preset" class="btn">Criar Harpa (6)</button>
+        <button id="btn-undo" class="btn">Desfazer (Z)</button>
+        <button id="btn-clear" class="btn btn-danger">Limpar (C)</button>
+        <label class="slider-control" title="Opacidade do vídeo da câmera">
+          <span>Vídeo</span>
+          <input id="video-opacity" type="range" min="0" max="100" value="35" />
+        </label>
+        <label class="slider-control" title="Reverb espacial">
+          <span>Reverb</span>
+          <input id="reverb-mix" type="range" min="0" max="80" value="32" />
+        </label>
+      </div>
+      <div class="hint" id="hint-text">
+        Pinça com as 2 mãos = esticar corda &bull; Soltar = fixar no ar &bull; Cruzar com o dedo = tocar (velocidade = volume + brilho)
+      </div>
+    </footer>
+
+    <!-- Overlay Inicial -->
+    <div id="start-overlay" class="overlay">
+      <div class="overlay-card">
+        <h2>Air Strings</h2>
+        <p class="subtitle">
+          Instrumento de cordas no ar com <strong>MediaPipe Hand Landmarker</strong>, síntese física
+          <strong>Karplus-Strong (1983)</strong> sem samples e <strong>Canvas 2D</strong>.
+        </p>
+        <ul class="instructions">
+          <li><span>1</span> <strong>Pinça com as duas mãos</strong> (polegar + indicador) para esticar uma corda no ar.</li>
+          <li><span>2</span> <strong>Solte a pinça</strong> para fixar a corda. Mais longa = mais grave (24 notas em C, D, E♭, G, A♭).</li>
+          <li><span>3</span> <strong>Cruze a corda com a ponta do dedo</strong> para tocar — a velocidade define volume e brilho.</li>
+        </ul>
+        <div class="overlay-actions">
+          <button id="btn-start-camera" class="btn btn-primary btn-lg">Iniciar com Webcam</button>
+          <button id="btn-start-mouse" class="btn btn-lg">Testar com Mouse / Toque</button>
+        </div>
+        <p class="note">
+          Requer HTTPS ou <code>localhost</code> para acesso à webcam. O áudio é 100% sintetizado em tempo real.
+        </p>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./main.js"></script>
+</body>
+</html>
