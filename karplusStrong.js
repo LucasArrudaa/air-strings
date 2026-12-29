@@ -2,6 +2,10 @@
  * Motor de síntese Karplus-Strong (1983) puro usando Web Audio API.
  * Zero samples pré-gravados: cada nota (e o próprio reverb) é sintetizada matematicamente.
  */
+// Mini WAV silencioso (1 sample, 8kHz) em base64 para forçar a categoria Playback no iOS < 17
+const SILENT_WAV_DATA_URI =
+  'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+
 export class KarplusStrongSynth {
   constructor() {
     this.ctx = null;
@@ -10,18 +14,61 @@ export class KarplusStrongSynth {
     this.wetGain = null;
     this.convolver = null;
     this.reverbMix = 0.32;
+    this.onStateChange = null;
+    this._iosAudioUnlocked = false;
+  }
+
+  get state() {
+    return this.ctx ? this.ctx.state : 'uninitialized';
+  }
+
+  get isRunning() {
+    return Boolean(this.ctx && this.ctx.state === 'running');
+  }
+
+  _configureMobileAudioSession() {
+    // Safari 17+ / iOS: permite som da Web Audio API mesmo com a chave física no modo silencioso
+    try {
+      if (navigator.audioSession && navigator.audioSession.type !== 'playback') {
+        navigator.audioSession.type = 'playback';
+      }
+    } catch {
+      // Ignora em navegadores que não expõem audioSession ou bloqueiam escrita
+    }
+
+    // Fallback para iOS mais antigo: um <audio> silencioso no gesto do usuário ativa a sessão Playback
+    if (!this._iosAudioUnlocked) {
+      try {
+        const audio = new Audio(SILENT_WAV_DATA_URI);
+        audio.setAttribute('playsinline', '');
+        audio.volume = 0.01;
+        const p = audio.play();
+        if (p && typeof p.then === 'function') {
+          p.then(() => {
+            this._iosAudioUnlocked = true;
+          }).catch(() => {});
+        }
+      } catch {
+        // Ignora se bloqueado
+      }
+    }
   }
 
   init() {
     if (this.ctx) {
-      if (this.ctx.state === 'suspended') {
-        this.ctx.resume();
+      if (this.ctx.state !== 'running') {
+        this.ctx.resume().catch(() => {});
       }
       return;
     }
 
+    this._configureMobileAudioSession();
+
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
     this.ctx = new AudioCtx();
+    this.ctx.onstatechange = () => {
+      this.onStateChange?.(this.ctx.state);
+    };
 
     // Compressor suave na saída para polifonia limpa sem clipping
     const compressor = this.ctx.createDynamicsCompressor();
@@ -46,6 +93,41 @@ export class KarplusStrongSynth {
     this.wetGain.connect(this.masterGain);
     this.masterGain.connect(compressor);
     compressor.connect(this.ctx.destination);
+
+    this.onStateChange?.(this.ctx.state);
+  }
+
+  /**
+   * Desbloqueia explicitamente o AudioContext dentro de um gesto do usuário
+   * (essencial em iOS Safari, Chrome Mobile e após o popup de permissão da câmera).
+   */
+  async unlock() {
+    this._configureMobileAudioSession();
+    this.init();
+
+    if (!this.ctx) return false;
+
+    try {
+      // Toca um buffer silencioso de 1 sample para destravar o pipeline de áudio no iOS
+      const silentBuf = this.ctx.createBuffer(1, 1, this.ctx.sampleRate);
+      const src = this.ctx.createBufferSource();
+      src.buffer = silentBuf;
+      src.connect(this.ctx.destination);
+      src.start(0);
+    } catch {
+      // Ignora erro caso o contexto ainda esteja fechado
+    }
+
+    if (this.ctx.state !== 'running') {
+      try {
+        await this.ctx.resume();
+      } catch {
+        // Alguns navegadores só liberam no próximo toque direto
+      }
+    }
+
+    this.onStateChange?.(this.ctx.state);
+    return this.ctx.state === 'running';
   }
 
   setReverbMix(value) {
@@ -88,8 +170,8 @@ export class KarplusStrongSynth {
    */
   pluck(freq, { velocity = 0.7, pluckPos = 0.5, pan = 0 } = {}) {
     this.init();
-    if (this.ctx.state === 'suspended') {
-      this.ctx.resume();
+    if (this.ctx.state !== 'running') {
+      this.ctx.resume().catch(() => {});
     }
 
     const sr = this.ctx.sampleRate;

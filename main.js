@@ -24,6 +24,7 @@ const hintText = document.getElementById('hint-text');
 const overlay = document.getElementById('start-overlay');
 const btnStartCamera = document.getElementById('btn-start-camera');
 const btnStartMouse = document.getElementById('btn-start-mouse');
+const btnUnlockAudio = document.getElementById('btn-unlock-audio');
 const btnCamera = document.getElementById('btn-camera');
 const btnBlackBg = document.getElementById('btn-black-bg');
 const btnMouse = document.getElementById('btn-mouse');
@@ -828,8 +829,44 @@ function setStatus(text, mode = 'idle') {
   if (mode === 'loading') statusDot.classList.add('loading');
 }
 
+function updateAudioBanner() {
+  const started = overlay.classList.contains('hidden');
+  const blocked = started && !synth.isRunning;
+  btnUnlockAudio.classList.toggle('hidden', !blocked);
+}
+
+synth.onStateChange = () => {
+  updateAudioBanner();
+};
+
+// Qualquer toque/clique na tela tenta reativar o AudioContext caso o celular tenha suspendido
+function unlockOnUserGesture() {
+  if (!overlay.classList.contains('hidden')) return;
+  if (!synth.isRunning) {
+    synth.unlock().then(updateAudioBanner);
+  }
+}
+window.addEventListener('touchstart', unlockOnUserGesture, { passive: true });
+window.addEventListener('pointerdown', unlockOnUserGesture, { passive: true });
+window.addEventListener('click', unlockOnUserGesture, { passive: true });
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') {
+    unlockOnUserGesture();
+  }
+});
+
+btnUnlockAudio.addEventListener('click', async (e) => {
+  e.stopPropagation();
+  const ok = await synth.unlock();
+  updateAudioBanner();
+  if (ok) {
+    // Toca uma nota suave de confirmação (C4) para o usuário ouvir que o som destravou
+    synth.pluck(261.63, { velocity: 0.45, pluckPos: 0.5, pan: 0 });
+  }
+});
+
 async function startCamera() {
-  synth.init();
+  synth.unlock();
   overlay.classList.add('hidden');
   setStatus('Solicitando acesso à webcam...', 'loading');
 
@@ -845,15 +882,21 @@ async function startCamera() {
     video.srcObject = stream;
     await video.play();
 
+    // Tenta reativar o áudio após o popup de permissão da câmera (iOS/Android costumam suspender)
+    await synth.unlock();
+    updateAudioBanner();
+
     await tracker.init((msg) => setStatus(msg, 'loading'));
 
     cameraActive = true;
     btnCamera.textContent = 'Câmera Ativa';
-    setStatus('MediaPipe Hand Landmarker ativo (21 pts/mão)', 'live');
+    setStatus('MediaPipe Hand Landmarker ativo (20 pts/mão)', 'live');
+    updateAudioBanner();
   } catch (err) {
     console.error(err);
     setStatus(`Webcam indisponível (${err.name}). Usando modo Mouse.`, 'idle');
     enableMouseMode(true);
+    updateAudioBanner();
   }
 }
 
@@ -871,12 +914,13 @@ function enableMouseMode(active) {
 }
 
 btnStartCamera.addEventListener('click', startCamera);
-btnStartMouse.addEventListener('click', () => {
-  synth.init();
+btnStartMouse.addEventListener('click', async () => {
+  await synth.unlock();
   overlay.classList.add('hidden');
   enableMouseMode(true);
   setStatus('Modo Mouse/Toque ativo (Karplus-Strong)', 'live');
   createHarpPreset();
+  updateAudioBanner();
 });
 
 btnCamera.addEventListener('click', () => {
@@ -896,24 +940,27 @@ btnBlackBg.addEventListener('click', async () => {
     });
     if (cameraActive) {
       setStatus(
-        blackBgMode ? 'MediaPipe Hands + Fundo Preto ativo' : 'MediaPipe Hand Landmarker ativo (21 pts/mão)',
+        blackBgMode ? 'MediaPipe Hands + Fundo Preto ativo' : 'MediaPipe Hand Landmarker ativo (20 pts/mão)',
         'live'
       );
     }
   } else {
     video.style.visibility = 'visible';
     if (cameraActive) {
-      setStatus('MediaPipe Hand Landmarker ativo (21 pts/mão)', 'live');
+      setStatus('MediaPipe Hand Landmarker ativo (20 pts/mão)', 'live');
     }
   }
 });
 
 btnMouse.addEventListener('click', () => {
-  synth.init();
+  synth.unlock();
   enableMouseMode(!mouseMode);
 });
 
-btnPreset.addEventListener('click', createHarpPreset);
+btnPreset.addEventListener('click', () => {
+  synth.unlock();
+  createHarpPreset();
+});
 
 btnUndo.addEventListener('click', () => {
   strings.pop();

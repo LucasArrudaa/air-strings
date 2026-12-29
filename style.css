@@ -327,3 +327,33 @@ body,
   border-radius: 6px;
   color: var(--accent);
 }
+
+.audio-unlock-banner {
+  position: absolute;
+  top: 88px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 18;
+  appearance: none;
+  border: 1px solid rgba(251, 191, 36, 0.7);
+  background: rgba(15, 20, 34, 0.92);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  color: #fef3c7;
+  font-size: 14px;
+  font-weight: 700;
+  padding: 12px 20px;
+  border-radius: 999px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55), 0 0 18px rgba(251, 191, 36, 0.28);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: transform 0.15s ease, opacity 0.2s ease;
+}
+
+.audio-unlock-banner:active {
+  transform: translateX(-50%) scale(0.96);
+}
+
+.audio-unlock-banner.hidden {
+  display: none;
+}
