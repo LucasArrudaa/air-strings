@@ -1,6 +1,7 @@
 import { lengthToNote, SCALE_24 } from './scale.js';
 import { KarplusStrongSynth } from './karplusStrong.js';
 import { HandTracker, FINGERTIP_INDICES, HAND_CONNECTIONS } from './handTracker.js';
+import { PersonSegmenter } from './personSegmenter.js';
 
 // --- DOM ---
 const video = document.getElementById('webcam');
@@ -18,6 +19,7 @@ const overlay = document.getElementById('start-overlay');
 const btnStartCamera = document.getElementById('btn-start-camera');
 const btnStartMouse = document.getElementById('btn-start-mouse');
 const btnCamera = document.getElementById('btn-camera');
+const btnBlackBg = document.getElementById('btn-black-bg');
 const btnMouse = document.getElementById('btn-mouse');
 const btnPreset = document.getElementById('btn-preset');
 const btnUndo = document.getElementById('btn-undo');
@@ -28,12 +30,15 @@ const reverbSlider = document.getElementById('reverb-mix');
 // --- Estado global ---
 const synth = new KarplusStrongSynth();
 const tracker = new HandTracker();
+const segmenter = new PersonSegmenter();
 
 let width = window.innerWidth;
 let height = window.innerHeight;
 let dpr = Math.min(window.devicePixelRatio || 1, 2);
 
 let cameraActive = false;
+let blackBgMode = true;
+let videoOpacity = 0.95;
 let mouseMode = false;
 let latestHands = [];
 let smoothInferenceMs = 0;
@@ -334,23 +339,33 @@ canvas.addEventListener('pointerleave', () => {
 });
 
 // --- Renderização Canvas 2D ---
-function drawBackground() {
+function getVideoCoverRect(videoEl, canvasW, canvasH) {
+  const vw = videoEl.videoWidth || canvasW;
+  const vh = videoEl.videoHeight || canvasH;
+  const scale = Math.max(canvasW / vw, canvasH / vh);
+  const dw = vw * scale;
+  const dh = vh * scale;
+  const dx = (canvasW - dw) * 0.5;
+  const dy = (canvasH - dh) * 0.5;
+  return { dx, dy, dw, dh };
+}
+
+function drawBackground(coverRect) {
   ctx.clearRect(0, 0, width, height);
 
   if (cameraActive) {
-    // Vinheta bem sutil apenas nas bordas para não escurecer a câmera
-    const grad = ctx.createRadialGradient(
-      width * 0.5,
-      height * 0.5,
-      Math.min(width, height) * 0.35,
-      width * 0.5,
-      height * 0.5,
-      Math.max(width, height) * 0.8
-    );
-    grad.addColorStop(0, 'rgba(0, 0, 0, 0)');
-    grad.addColorStop(1, 'rgba(4, 6, 12, 0.22)');
-    ctx.fillStyle = grad;
-    ctx.fillRect(0, 0, width, height);
+    if (blackBgMode && segmenter.hasMask && coverRect) {
+      // Esconde o <video> original e desenha apenas a pessoa recortada sobre fundo preto puro
+      video.style.visibility = 'hidden';
+      ctx.fillStyle = '#04060b';
+      ctx.fillRect(0, 0, width, height);
+      segmenter.drawPerson(ctx, video, width, height, coverRect, videoOpacity);
+      return;
+    }
+
+    // Modo câmera normal (sem recorte de fundo)
+    video.style.visibility = 'visible';
+    video.style.opacity = String(videoOpacity);
     return;
   }
 
@@ -592,8 +607,10 @@ function tick(now) {
   const dtSec = Math.min(0.05, (now - lastFrameTime) / 1000);
   lastFrameTime = now;
 
+  let coverRect = null;
   if (cameraActive) {
-    const res = tracker.detect(video, width, height);
+    coverRect = getVideoCoverRect(video, width, height);
+    const res = tracker.detect(video, width, height, coverRect);
     if (res.updated && res.hands) {
       latestHands = res.hands;
       smoothInferenceMs = smoothInferenceMs
@@ -602,9 +619,13 @@ function tick(now) {
       metricMs.textContent = `${smoothInferenceMs.toFixed(1)} ms`;
       processHands(latestHands, now);
     }
+
+    if (blackBgMode) {
+      segmenter.update(video, now);
+    }
   }
 
-  drawBackground();
+  drawBackground(coverRect);
 
   for (const str of strings) {
     drawString(str, dtSec);
@@ -646,10 +667,16 @@ async function startCamera() {
     video.srcObject = stream;
     await video.play();
 
-    await tracker.init((msg) => setStatus(msg, 'loading'));
+    await Promise.all([
+      tracker.init((msg) => setStatus(msg, 'loading')),
+      segmenter.init().catch((segErr) => {
+        console.warn('Selfie Segmenter indisponível:', segErr);
+      }),
+    ]);
+
     cameraActive = true;
     btnCamera.textContent = 'Câmera Ativa';
-    setStatus('MediaPipe Hand Landmarker ativo (21 pts/mão)', 'live');
+    setStatus('MediaPipe Hands + Fundo Preto ativo', 'live');
   } catch (err) {
     console.error(err);
     setStatus(`Webcam indisponível (${err.name}). Usando modo Mouse.`, 'idle');
@@ -683,6 +710,15 @@ btnCamera.addEventListener('click', () => {
   if (!cameraActive) startCamera();
 });
 
+btnBlackBg.addEventListener('click', () => {
+  blackBgMode = !blackBgMode;
+  btnBlackBg.textContent = `Fundo Preto: ${blackBgMode ? 'ON' : 'OFF'}`;
+  btnBlackBg.classList.toggle('btn-primary', blackBgMode);
+  if (!blackBgMode) {
+    video.style.visibility = 'visible';
+  }
+});
+
 btnMouse.addEventListener('click', () => {
   synth.init();
   enableMouseMode(!mouseMode);
@@ -701,7 +737,8 @@ btnClear.addEventListener('click', () => {
 });
 
 videoOpacitySlider.addEventListener('input', (e) => {
-  video.style.opacity = String(Number(e.target.value) / 100);
+  videoOpacity = Number(e.target.value) / 100;
+  video.style.opacity = String(videoOpacity);
 });
 
 reverbSlider.addEventListener('input', (e) => {

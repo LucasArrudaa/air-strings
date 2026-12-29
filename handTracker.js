@@ -69,7 +69,7 @@ export class HandTracker {
   /**
    * Processa o quadro atual do vídeo e retorna as mãos detectadas em coordenadas de tela (espelhadas).
    */
-  detect(video, width, height) {
+  detect(video, width, height, coverRect = null) {
     if (!this.landmarker || video.readyState < 2) {
       return { hands: [], inferenceMs: this.lastInferenceMs, updated: false };
     }
@@ -89,6 +89,11 @@ export class HandTracker {
     const rawHands = result.landmarks || [];
     const handednessList = result.handednesses || [];
 
+    const dx = coverRect ? coverRect.dx : 0;
+    const dy = coverRect ? coverRect.dy : 0;
+    const dw = coverRect ? coverRect.dw : width;
+    const dh = coverRect ? coverRect.dh : height;
+
     for (let i = 0; i < rawHands.length; i++) {
       const lm = rawHands[i];
       const label = handednessList[i]?.[0]?.categoryName || `Hand${i}`;
@@ -96,10 +101,10 @@ export class HandTracker {
       const handKey = `${label}_${i}`;
       seenKeys.add(handKey);
 
-      // Mapeia os 21 landmarks para pixels no canvas (espelhado em X)
+      // Mapeia os 21 landmarks para pixels no canvas (espelhado em X, alinhado ao coverRect)
       const points = lm.map((p) => ({
-        x: (1 - p.x) * width,
-        y: p.y * height,
+        x: dx + (1 - p.x) * dw,
+        y: dy + p.y * dh,
         z: p.z,
       }));
 
