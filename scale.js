@@ -78,6 +78,16 @@ export const SCALES = Object.fromEntries(
 
 export const SCALE_24 = SCALES.hirajoshi.notes;
 
+// Afinação padrão exata de violão 6 cordas (A4 = 440 Hz), da 6ª (mais grave) à 1ª (mais aguda)
+export const GUITAR_STANDARD_TUNING = [
+  { stringNumber: 6, name: 'E2 (6ª)', shortName: 'E2', midi: 40, freq: midiToFreq(40), hue: 34, thickness: 1.35, index: 2 },
+  { stringNumber: 5, name: 'A2 (5ª)', shortName: 'A2', midi: 45, freq: midiToFreq(45), hue: 40, thickness: 1.22, index: 5 },
+  { stringNumber: 4, name: 'D3 (4ª)', shortName: 'D3', midi: 50, freq: midiToFreq(50), hue: 46, thickness: 1.10, index: 8 },
+  { stringNumber: 3, name: 'G3 (3ª)', shortName: 'G3', midi: 55, freq: midiToFreq(55), hue: 192, thickness: 0.98, index: 11 },
+  { stringNumber: 2, name: 'B3 (2ª)', shortName: 'B3', midi: 59, freq: midiToFreq(59), hue: 204, thickness: 0.88, index: 14 },
+  { stringNumber: 1, name: 'E4 (1ª)', shortName: 'E4', midi: 64, freq: midiToFreq(64), hue: 218, thickness: 0.78, index: 17 },
+];
+
 /**
  * Retorna a posição normalizada t ∈ [0, 1] onde 0 = mais grave (corda longa) e 1 = mais agudo (corda curta).
  */

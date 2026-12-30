@@ -1,4 +1,9 @@
-import { lengthToNote, lengthToContinuousFreq, SCALES } from './scale.js';
+import {
+  lengthToNote,
+  lengthToContinuousFreq,
+  SCALES,
+  GUITAR_STANDARD_TUNING,
+} from './scale.js';
 import { KarplusStrongSynth } from './karplusStrong.js';
 import {
   HandTracker,
@@ -28,6 +33,7 @@ const btnUnlockAudio = document.getElementById('btn-unlock-audio');
 
 const btnCamera = document.getElementById('btn-camera');
 const btnPreset = document.getElementById('btn-preset');
+const btnGuitar = document.getElementById('btn-guitar');
 const btnUndo = document.getElementById('btn-undo');
 const btnClear = document.getElementById('btn-clear');
 const btnSettings = document.getElementById('btn-settings');
@@ -148,9 +154,9 @@ function pointToSegmentSigned(p, a, b) {
 }
 
 // --- Gestão de cordas ---
-function createStringObj(a, b) {
+function createStringObj(a, b, customNote = null, opts = {}) {
   const len = Math.hypot(b.x - a.x, b.y - a.y);
-  const note = lengthToNote(len, width, currentScaleId);
+  const note = customNote || lengthToNote(len, width, currentScaleId);
   return {
     id: nextStringId++,
     a: { x: a.x, y: a.y },
@@ -165,17 +171,20 @@ function createStringObj(a, b) {
     glow: 0.85,
     bendU: 0.5,
     bendOffset: 0,
+    thicknessScale: opts.thicknessScale || 1,
+    timbreOverride: opts.timbreOverride || null,
+    isGuitar: Boolean(opts.isGuitar),
     createdAt: performance.now(),
     lastPluckedAt: 0,
     activeVoices: [],
   };
 }
 
-function addAirString(a, b, silent = false) {
+function addAirString(a, b, silent = false, customNote = null, opts = {}) {
   const len = Math.hypot(b.x - a.x, b.y - a.y);
   if (len < MIN_STRING_LENGTH) return null;
 
-  const str = createStringObj(a, b);
+  const str = createStringObj(a, b, customNote, opts);
   strings.push(str);
   metricStrings.textContent = String(strings.length);
 
@@ -187,6 +196,7 @@ function addAirString(a, b, silent = false) {
 
 function retuneAllStrings() {
   for (const str of strings) {
+    if (str.isGuitar) continue; // Mantém afinação real do violão (E A D G B E)
     str.note = lengthToNote(str.length, width, currentScaleId);
     str.liveFreq = str.note.freq;
   }
@@ -211,6 +221,7 @@ function triggerPluck(str, pluckPos, velocity, direction = 1, useLiveFreq = fals
     velocity: vel,
     pluckPos: Math.max(0.08, Math.min(0.92, pluckPos)),
     pan,
+    timbreId: str.timbreOverride || synth.timbreId,
   });
 
   if (voice) {
@@ -278,6 +289,63 @@ function createHarpPreset() {
     addAirString({ x: cx - span / 2, y }, { x: cx + span / 2, y }, true);
   }
   metricStrings.textContent = String(strings.length);
+}
+
+/**
+ * Adiciona um violão real de 6 cordas com afinação padrão exata (E2 A2 D3 G3 B3 E4),
+ * timbre Violão Nylon (Karplus-Strong) e calibres visuais proporcionais (bordões -> primas).
+ */
+function createGuitarPreset() {
+  synth.unlock();
+  synth.setTimbre('nylon');
+  selectTimbre.value = 'nylon';
+  strings.length = 0;
+
+  const count = GUITAR_STANDARD_TUNING.length; // 6 cordas
+  const span = Math.min(width * 0.76, 860);
+  const cx = width * 0.5;
+  const startY = height * 0.26;
+  const endY = height * 0.72;
+  // Leve inclinação natural de braço de violão (~16px)
+  const tilt = Math.min(28, height * 0.035);
+
+  const created = [];
+  for (let i = 0; i < count; i++) {
+    const g = GUITAR_STANDARD_TUNING[i];
+    const t = i / (count - 1);
+    const y = startY + t * (endY - startY);
+    const str = addAirString(
+      { x: cx - span / 2, y: y - tilt },
+      { x: cx + span / 2, y: y + tilt },
+      true,
+      {
+        index: g.index,
+        name: g.name,
+        midi: g.midi,
+        freq: g.freq,
+        hue: g.hue,
+        pitchT: t,
+      },
+      {
+        thicknessScale: g.thickness,
+        timbreOverride: 'nylon',
+        isGuitar: true,
+      }
+    );
+    if (str) created.push(str);
+  }
+
+  metricStrings.textContent = String(strings.length);
+  setStatus('Violão 6 cordas ativo (E2 · A2 · D3 · G3 · B3 · E4)', 'live');
+
+  // Arpejo suave de confirmação (6ª até 1ª corda) para ouvir a afinação do violão
+  created.forEach((str, idx) => {
+    setTimeout(() => {
+      if (strings.includes(str)) {
+        triggerPluck(str, 0.52, 0.42, 1);
+      }
+    }, idx * 75);
+  });
 }
 
 // --- Detecção de cruzamento (20 pontos por mão ou mouse) ---
@@ -680,10 +748,12 @@ function drawString(str, dtSec) {
     else ctx.lineTo(px, py);
   }
 
+  const gauge = str.thicknessScale || 1;
+
   // Camada 1: Halo neon largo e intenso
   ctx.strokeStyle = glowColor;
   ctx.globalAlpha = 0.45 + str.glow * 0.45;
-  ctx.lineWidth = 12 + str.glow * 14;
+  ctx.lineWidth = (12 + str.glow * 14) * gauge;
   ctx.shadowColor = glowColor;
   ctx.shadowBlur = 24 + str.glow * 30;
   ctx.stroke();
@@ -691,7 +761,7 @@ function drawString(str, dtSec) {
   // Camada 2: Corpo grosso e vivo da corda
   ctx.globalAlpha = 0.98;
   ctx.strokeStyle = bodyColor;
-  ctx.lineWidth = 6 + str.glow * 4.5;
+  ctx.lineWidth = (6 + str.glow * 4.5) * gauge;
   ctx.shadowColor = glowColor;
   ctx.shadowBlur = 12;
   ctx.stroke();
@@ -699,7 +769,7 @@ function drawString(str, dtSec) {
   // Camada 3: Núcleo luminoso central
   ctx.globalAlpha = 1;
   ctx.strokeStyle = coreColor;
-  ctx.lineWidth = 2.6 + str.glow * 2;
+  ctx.lineWidth = (2.6 + str.glow * 2) * gauge;
   ctx.shadowBlur = 4;
   ctx.stroke();
 
@@ -1208,6 +1278,7 @@ btnMouse.addEventListener('click', () => {
 });
 
 btnPreset.addEventListener('click', createHarpPreset);
+btnGuitar.addEventListener('click', createGuitarPreset);
 
 btnUndo.addEventListener('click', () => {
   strings.pop();
