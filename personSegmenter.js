@@ -116,10 +116,10 @@ export class PersonSegmenter {
   }
 
   /**
-   * Desenha apenas a pessoa recortada (espelhada, com object-fit: cover) sobre o canvas alvo.
+   * Desenha apenas a pessoa recortada (espelhada ou normal, com object-fit: cover) sobre o canvas alvo.
    * Retorna true se desenhou com sucesso.
    */
-  drawPerson(targetCtx, video, width, height, coverRect, opacity = 1) {
+  drawPerson(targetCtx, video, width, height, coverRect, opacity = 1, mirrored = true) {
     if (!this.hasMask || video.readyState < 2) return false;
 
     const pw = Math.max(1, Math.floor(width));
@@ -136,18 +136,20 @@ export class PersonSegmenter {
     pCtx.globalCompositeOperation = 'source-over';
     pCtx.clearRect(0, 0, pw, ph);
 
-    // Espelha horizontalmente para bater com o espelho da webcam e dos landmarks
-    pCtx.translate(pw, 0);
-    pCtx.scale(-1, 1);
+    let drawX = dx;
+    if (mirrored) {
+      pCtx.translate(pw, 0);
+      pCtx.scale(-1, 1);
+      drawX = pw - dx - dw;
+    }
 
     // 1. Desenha o frame da câmera
-    const mirroredDx = pw - dx - dw;
-    pCtx.drawImage(video, mirroredDx, dy, dw, dh);
+    pCtx.drawImage(video, drawX, dy, dw, dh);
 
     // 2. Recorta mantendo apenas a pessoa (destination-in com leve blur nas bordas)
     pCtx.globalCompositeOperation = 'destination-in';
     pCtx.filter = 'blur(2px)';
-    pCtx.drawImage(this.maskCanvas, mirroredDx, dy, dw, dh);
+    pCtx.drawImage(this.maskCanvas, drawX, dy, dw, dh);
     pCtx.filter = 'none';
     pCtx.restore();
 

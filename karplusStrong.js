@@ -1,10 +1,71 @@
 /**
  * Motor de síntese Karplus-Strong (1983) puro usando Web Audio API.
  * Zero samples pré-gravados: cada nota (e o próprio reverb) é sintetizada matematicamente.
+ * Suporta múltiplos timbres físicos, desbloqueio mobile/iOS e pitch bend (slide) em tempo real.
  */
+
 // Mini WAV silencioso (1 sample, 8kHz) em base64 para forçar a categoria Playback no iOS < 17
 const SILENT_WAV_DATA_URI =
   'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+
+export const TIMBRES = {
+  harp: {
+    id: 'harp',
+    label: 'Harpa Cristalina',
+    octaveMult: 1,
+    exciteMin: 0.16,
+    exciteScale: 0.80,
+    combMix: 0.55,
+    decayBias: 0.0005,
+    blendBase: 0.54,
+    blendScale: 0.34,
+    filterMin: 1200,
+    filterSpan: 10000,
+    durationScale: 1.05,
+  },
+  nylon: {
+    id: 'nylon',
+    label: 'Violão Nylon',
+    octaveMult: 1,
+    exciteMin: 0.08,
+    exciteScale: 0.52,
+    combMix: 0.72,
+    decayBias: -0.0003,
+    blendBase: 0.48,
+    blendScale: 0.24,
+    filterMin: 680,
+    filterSpan: 5200,
+    durationScale: 0.95,
+  },
+  koto: {
+    id: 'koto',
+    label: 'Koto / Metálico',
+    octaveMult: 1,
+    exciteMin: 0.34,
+    exciteScale: 0.65,
+    combMix: 0.84,
+    decayBias: 0.0008,
+    blendBase: 0.66,
+    blendScale: 0.28,
+    filterMin: 1900,
+    filterSpan: 12000,
+    durationScale: 0.92,
+  },
+  bass: {
+    id: 'bass',
+    label: 'Baixo Profundo',
+    octaveMult: 0.5,
+    exciteMin: 0.07,
+    exciteScale: 0.42,
+    combMix: 0.60,
+    decayBias: 0.0011,
+    blendBase: 0.46,
+    blendScale: 0.22,
+    filterMin: 420,
+    filterSpan: 2800,
+    durationScale: 1.25,
+  },
+};
 
 export class KarplusStrongSynth {
   constructor() {
@@ -14,6 +75,7 @@ export class KarplusStrongSynth {
     this.wetGain = null;
     this.convolver = null;
     this.reverbMix = 0.32;
+    this.timbreId = 'harp';
     this.onStateChange = null;
     this._iosAudioUnlocked = false;
   }
@@ -24,6 +86,12 @@ export class KarplusStrongSynth {
 
   get isRunning() {
     return Boolean(this.ctx && this.ctx.state === 'running');
+  }
+
+  setTimbre(timbreId) {
+    if (TIMBRES[timbreId]) {
+      this.timbreId = timbreId;
+    }
   }
 
   _configureMobileAudioSession() {
@@ -79,7 +147,7 @@ export class KarplusStrongSynth {
     compressor.release.value = 0.16;
 
     this.masterGain = this.ctx.createGain();
-    this.masterGain.gain.value = 0.9;
+    this.masterGain.gain.value = 0.92;
 
     this.dryGain = this.ctx.createGain();
     this.wetGain = this.ctx.createGain();
@@ -108,7 +176,6 @@ export class KarplusStrongSynth {
     if (!this.ctx) return false;
 
     try {
-      // Toca um buffer silencioso de 1 sample para destravar o pipeline de áudio no iOS
       const silentBuf = this.ctx.createBuffer(1, 1, this.ctx.sampleRate);
       const src = this.ctx.createBufferSource();
       src.buffer = silentBuf;
@@ -152,7 +219,6 @@ export class KarplusStrongSynth {
       for (let i = 0; i < length; i++) {
         const env = Math.pow(1 - i / length, decayPower);
         const white = Math.random() * 2 - 1;
-        // Filtro passa-baixa simples para deixar a cauda quente
         lp = lp * 0.65 + white * 0.35;
         data[i] = lp * env * 0.55;
       }
@@ -162,34 +228,32 @@ export class KarplusStrongSynth {
 
   /**
    * Dedilha uma corda sintetizada com Karplus-Strong (1983).
-   * @param {number} freq Frequência fundamental em Hz
-   * @param {object} opts
-   * @param {number} opts.velocity Velocidade normalizada [0..1] (define volume e brilho)
-   * @param {number} opts.pluckPos Posição do toque ao longo da corda [0.05..0.95]
-   * @param {number} opts.pan Posição estéreo [-1..1]
+   * Retorna um controlador de voz que permite aplicar pitch bend / slide ao vivo!
    */
-  pluck(freq, { velocity = 0.7, pluckPos = 0.5, pan = 0 } = {}) {
+  pluck(freq, { velocity = 0.7, pluckPos = 0.5, pan = 0, timbreId = this.timbreId } = {}) {
     this.init();
     if (this.ctx.state !== 'running') {
       this.ctx.resume().catch(() => {});
     }
 
+    const timbre = TIMBRES[timbreId] || TIMBRES.harp;
+    const targetFreq = Math.max(36, freq * timbre.octaveMult);
     const sr = this.ctx.sampleRate;
     const vel = Math.max(0.08, Math.min(1, velocity));
 
     // Duração mais longa para notas graves, mais curta para agudas
-    const duration = Math.max(1.4, Math.min(4.2, 3.6 - Math.log2(freq / 65) * 0.42));
-    const totalSamples = Math.floor(sr * duration);
+    const rawDuration = Math.max(1.5, Math.min(4.4, (3.6 - Math.log2(targetFreq / 65) * 0.40) * timbre.durationScale));
+    const totalSamples = Math.floor(sr * rawDuration);
 
     // Delay fracionário para afinação precisa em todas as 24 notas
-    const exactPeriod = sr / freq;
+    const exactPeriod = sr / targetFreq;
     const period = Math.max(2, Math.floor(exactPeriod));
     const frac = exactPeriod - period;
 
     // 1. Excitação inicial (burst de ruído branco filtrado por brilho + posição do dedilhado)
     const ring = new Float32Array(period + 1);
-    const bright = 0.18 + vel * 0.82; // Dedo lento = som escuro/quente; rápido = brilhante
-    const exciteAlpha = 0.12 + bright * 0.78;
+    const bright = 0.18 + vel * 0.82;
+    const exciteAlpha = Math.min(0.98, timbre.exciteMin + bright * timbre.exciteScale);
 
     let last = 0;
     let mean = 0;
@@ -199,7 +263,6 @@ export class KarplusStrongSynth {
       ring[i] = last;
       mean += last;
     }
-    // Remove DC offset da excitação
     mean /= period;
     for (let i = 0; i < period; i++) {
       ring[i] -= mean;
@@ -210,30 +273,24 @@ export class KarplusStrongSynth {
     const temp = new Float32Array(period);
     for (let i = 0; i < period; i++) {
       const idx = (i - pickDelay + period) % period;
-      temp[i] = ring[i] - 0.65 * ring[idx];
+      temp[i] = ring[i] - timbre.combMix * ring[idx];
     }
     for (let i = 0; i < period; i++) {
       ring[i] = temp[i];
     }
 
-    // 2. Loop Karplus-Strong (1983):
-    //    y[n] = decay * (blend * y[n - N] + (1 - blend) * y[n - N - 1])
-    //    com interpolação fracionária para afinação exata.
+    // 2. Loop Karplus-Strong (1983) com filtro all-pass para afinação fracionária exata
     const buffer = this.ctx.createBuffer(1, totalSamples, sr);
     const out = buffer.getChannelData(0);
 
-    // Damping dependente da frequência e velocidade (cordas graves sustentam mais)
-    const baseDecay = 0.9945 + Math.min(0.0042, (1 / Math.sqrt(freq)) * 0.032);
-    const decay = Math.min(0.9988, baseDecay - (1 - vel) * 0.0018);
-
-    // Coeficiente do filtro média móvel (controla o brilho dos harmônicos)
-    const blend = 0.5 + bright * 0.36; // 0.5 = KS clássico suave, ~0.86 = mais brilhante
+    const baseDecay = 0.9945 + Math.min(0.0042, (1 / Math.sqrt(targetFreq)) * 0.032) + timbre.decayBias;
+    const decay = Math.max(0.985, Math.min(0.9991, baseDecay - (1 - vel) * 0.0018));
+    const blend = Math.min(0.94, timbre.blendBase + bright * timbre.blendScale);
 
     let ptr = 0;
     let prevDelayed = ring[period - 1];
     let allpassPrevIn = 0;
     let allpassPrevOut = 0;
-    // Filtro all-pass de 1ª ordem para compensar a parte fracionária do período
     const allpassCoeff = (1 - frac) / (1 + frac);
 
     for (let i = 0; i < totalSamples; i++) {
@@ -241,15 +298,13 @@ export class KarplusStrongSynth {
       const filtered = decay * (blend * current + (1 - blend) * prevDelayed);
       prevDelayed = current;
 
-      // All-pass para afinação exata (fractional delay)
       const tuned = allpassCoeff * (filtered - allpassPrevOut) + allpassPrevIn;
       allpassPrevIn = filtered;
       allpassPrevOut = tuned;
 
       ring[ptr] = tuned;
-      // Envelope de fade-out suave nos últimos 5% para evitar clique no final
       let sample = tuned;
-      const tailStart = totalSamples * 0.94;
+      const tailStart = totalSamples * 0.93;
       if (i > tailStart) {
         sample *= 1 - (i - tailStart) / (totalSamples - tailStart);
       }
@@ -259,19 +314,18 @@ export class KarplusStrongSynth {
       if (ptr >= period) ptr = 0;
     }
 
-    // Reproduz o buffer sintetizado com volume proporcional à velocidade + pan estéreo
+    // 3. Reprodução com controle ao vivo de playbackRate (para Slide / Pitch Bend)
     const src = this.ctx.createBufferSource();
     src.buffer = buffer;
 
     const gainNode = this.ctx.createGain();
-    const volume = 0.16 + vel * 0.72;
+    const volume = 0.18 + vel * 0.72;
     gainNode.gain.value = volume;
 
-    // Filtro extra sutil para reforçar a resposta de brilho à velocidade
     const toneFilter = this.ctx.createBiquadFilter();
     toneFilter.type = 'lowpass';
-    toneFilter.frequency.value = 900 + Math.pow(vel, 1.35) * 9500;
-    toneFilter.Q.value = 0.7;
+    toneFilter.frequency.value = timbre.filterMin + Math.pow(vel, 1.35) * timbre.filterSpan;
+    toneFilter.Q.value = timbreId === 'koto' ? 1.4 : 0.7;
 
     const panner = this.ctx.createStereoPanner ? this.ctx.createStereoPanner() : null;
     if (panner) {
@@ -288,6 +342,34 @@ export class KarplusStrongSynth {
       gainNode.connect(this.convolver);
     }
 
+    let ended = false;
+    src.onended = () => {
+      ended = true;
+    };
     src.start();
+
+    const baseFreq = freq;
+    return {
+      baseFreq,
+      isActive: () => !ended,
+      /**
+       * Desliza suavemente a frequência da nota que ainda está soando (Pitch Bend / Slide).
+       */
+      setFrequency: (newFreq) => {
+        if (ended || !this.ctx || !newFreq || !baseFreq) return;
+        const ratio = Math.max(0.25, Math.min(4.0, newFreq / baseFreq));
+        src.playbackRate.setTargetAtTime(ratio, this.ctx.currentTime, 0.025);
+      },
+      stop: () => {
+        if (ended || !this.ctx) return;
+        ended = true;
+        try {
+          gainNode.gain.setTargetAtTime(0.0001, this.ctx.currentTime, 0.02);
+          src.stop(this.ctx.currentTime + 0.08);
+        } catch {
+          // Já encerrado
+        }
+      },
+    };
   }
 }

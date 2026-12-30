@@ -3,18 +3,21 @@
 Instrumento musical interativo de **cordas no ar** rodando 100% no navegador — controlado pelas suas mãos via webcam, sem nenhuma amostra de áudio pré-gravada.
 
 ### Testar ao vivo
-👉 **[Abrir Air Strings no navegador](https://lucasarrudaa.github.io/air-strings/)** *(requer webcam ou use o modo Mouse/Toque)*
+👉 **[Abrir Air Strings no navegador](https://lucasarrudaa.github.io/air-strings/)** *(funciona no computador e no celular com câmera, ou no modo Mouse/Toque)*
 
 ---
 
 ## Como funciona
 
-1. **Rastreamento das mãos:** [MediaPipe Hand Landmarker](https://developers.google.com/mediapipe/solutions/vision/hand_landmarker) do Google (`@mediapipe/tasks-vision`), rastreando **20 pontos ativos por mão** (todas as 4 articulações de cada dedo) em tempo real (~11 ms/quadro em GPU).
-2. **Criar e tocar cordas no ar:** faça **pinça com 1 mão** (ancora o início e estica a corda) ou **com as 2 mãos** — você pode **tocar a corda ao vivo com a outra mão enquanto ainda segura** e muda a nota pelo comprimento, ou **soltar** para fixar a corda no ar.
-3. **Afinação pelo comprimento:** quanto mais longa a corda, mais grave a nota — mapeamento logarítmico sobre **24 notas** da escala pentatônica menor japonesa (**C, D, E♭, G, A♭**, de `C2` até `G6`).
-4. **Dedilhado expressivo:** cruze qualquer corda com os dedos para tocar. A **velocidade do movimento** controla tanto o **volume** quanto o **brilho** (filtro harmônico) do som.
-5. **Som 100% sintetizado (sem samples):** cada corda é gerada em tempo real com o algoritmo físico **Karplus-Strong (1983)** na **Web Audio API**, com delay fracionário (all-pass), posição do toque (comb filter), pan estéreo e reverb algorítmico sintético.
-6. **Gráficos em Canvas 2D:** cordas neon grossas e vibrantes com vibração multi-harmônica, partículas luminosas no ponto do toque e opção de **Fundo Preto** com recorte de pessoa em tempo real (MediaPipe `ImageSegmenter`).
+1. **Rastreamento suave das mãos:** [MediaPipe Hand Landmarker](https://developers.google.com/mediapipe/solutions/vision/hand_landmarker) do Google (`@mediapipe/tasks-vision`), rastreando **20 pontos ativos por mão** (todas as 4 articulações de cada dedo) com **Filtro One-Euro adaptativo** (zero tremor quando parada, zero atraso em movimentos rápidos).
+2. **Criar, reafinar e fazer Slide ao vivo:**
+   - Faça **pinça com 1 ou 2 mãos** para esticar uma corda — ou faça pinça perto da ponta de uma corda já fixa para **mover e reafinar**.
+   - **Toque com a outra mão enquanto ainda segura** e aumente/diminua o comprimento para fazer **Pitch Bend / Slide ao vivo** (contínuo estilo violino/berimbau ou em degraus da escala!).
+   - **Solte a pinça** para fixar a corda no ar.
+3. **4 Escalas de 24 notas:** *Hirajoshi* (`C, D, E♭, G, A♭`), *Pentatônica Maior*, *Pentatônica Menor* e *Lídia Espacial* — mapeamento logarítmico (`mais longa = mais grave`).
+4. **4 Timbres Karplus-Strong (1983) sem samples:** *Harpa Cristalina*, *Violão Nylon*, *Koto / Metálico* e *Baixo Profundo*, gerados 100% na **Web Audio API** com delay fracionário (all-pass), comb filter na posição do toque, pan estéreo, reverb sintético e desbloqueio automático de áudio no celular/iPhone.
+5. **Gráficos cinematográficos em Canvas 2D:** cordas neon em 3 camadas com **efeito elástico pré-dedilhado**, vibração multi-harmônica, **anéis de energia** no ponto do impacto, **régua visual de afinação** e modo **Fundo Preto** opcional (MediaPipe `ImageSegmenter`).
+6. **UI limpa para celular:** barra inferior compacta com painel recolhível **⚙️ Ajustes**, troca de câmera (**Frontal / Traseira**) e botão **Tela Cheia**.
 
 ---
 
@@ -22,16 +25,15 @@ Instrumento musical interativo de **cordas no ar** rodando 100% no navegador —
 
 | Controle | Ação |
 | --- | --- |
-| **Pinça com 1 mão** | Ancora uma ponta no ar e estica a corda; toque com a outra mão enquanto segura! |
-| **Pinça com 2 mãos** | Estica uma corda entre as duas pinças (soltar 1 mão ancora aquela ponta) |
+| **Pinça com 1 ou 2 mãos** | Estica uma nova corda ou pega a ponta de uma corda pronta para reafinar |
+| **Tocar enquanto segura** | Dedilha a corda viva; esticar/encurtar aplica **Slide / Pitch Bend** em tempo real |
 | **Soltar a pinça** | Fixa a corda no ar |
-| **Cruzar a corda com os dedos** | Toca a nota (20 pontos/mão; velocidade = volume + brilho) |
-| **Modo Mouse: ON** | Clique e arraste para criar cordas; passe o cursor para dedilhar |
-| **Criar Harpa (6)** | Cria 6 cordas prontas para começar a tocar imediatamente |
-| **Fundo Preto: ON/OFF** | Alterna entre câmera normal e recorte da pessoa sobre fundo preto |
-| **Tecla `Z` / Desfazer** | Remove a última corda criada |
+| **Cruzar com os dedos** | Toca a corda (20 pontos/mão; velocidade = volume + brilho) |
+| **⚙️ Ajustes** | Escolhe **Timbre**, **Escala**, modo de **Slide**, **Fundo Preto**, **Modo Mouse**, **Câmera Frontal/Traseira**, opacidade do vídeo e reverb |
+| **Harpa (6)** | Cria 6 cordas prontas para tocar imediatamente |
+| **Tecla `Z` / Desfazer** | Remove a última corda |
 | **Tecla `C` / Limpar** | Remove todas as cordas |
-| **Sliders Vídeo / Reverb** | Ajusta a opacidade da câmera e a intensidade do reverb espacial |
+| **⛶ Tela Cheia** | Alterna modo tela cheia |
 
 ---
 
@@ -39,20 +41,20 @@ Instrumento musical interativo de **cordas no ar** rodando 100% no navegador —
 
 ```text
 air-strings/
-├── index.html          # Interface, vídeo da webcam e canvas 2D
-├── style.css           # Estilização do HUD e controles
-├── main.js             # Loop principal, física visual, interseção de dedos e controles
-├── handTracker.js      # Wrapper do MediaPipe Hand Landmarker (21 pontos + histerese de pinça)
+├── index.html          # Interface responsiva, painel recolhível de ajustes e canvas 2D
+├── style.css           # Estilização mobile-first e controles flutuantes
+├── main.js             # Loop principal, física elástica, slide ao vivo, reafinação e controles
+├── handTracker.js      # MediaPipe Hand Landmarker (20 pts/mão) + Filtro One-Euro + câmera frontal/traseira
 ├── personSegmenter.js  # Recorte opcional de pessoa sobre fundo preto (MediaPipe Selfie Segmenter)
-├── scale.js            # Escala Hirajoshi de 24 notas (C, D, E♭, G, A♭) e paleta neon
-└── karplusStrong.js    # Síntese física Karplus-Strong (1983) pura em Web Audio API
+├── scale.js            # 4 escalas de 24 notas + mapeamento logarítmico contínuo para slide
+└── karplusStrong.js    # Síntese física Karplus-Strong (1983), 4 timbres, pitch bend e unlock mobile/iOS
 ```
 
 ---
 
 ## Rodar localmente
 
-Não há etapa de build — o projeto usa ES Modules nativos. Basta servir a pasta por HTTP local (o navegador exige `localhost` ou `https://` para liberar a webcam):
+Não há etapa de build — o projeto usa ES Modules nativos. Basta servir a pasta por HTTP local:
 
 ```bash
 git clone https://github.com/LucasArrudaa/air-strings.git
@@ -60,8 +62,6 @@ cd air-strings
 npx serve .
 # ou: python3 -m http.server 8080
 ```
-
-Depois abra o endereço local exibido no terminal.
 
 ---
 
