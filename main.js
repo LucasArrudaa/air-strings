@@ -14,6 +14,7 @@ import {
   getFingerGroup,
 } from './handTracker.js';
 import { PersonSegmenter } from './personSegmenter.js';
+import { HeroStage } from './heroStage.js';
 
 // --- DOM ---
 const video = document.getElementById('webcam');
@@ -28,6 +29,8 @@ const metricNote = document.getElementById('metric-note');
 const hintText = document.getElementById('hint-text');
 
 const overlay = document.getElementById('start-overlay');
+const heroCanvas = document.getElementById('hero-strings-canvas');
+const instrumentCards = Array.from(document.querySelectorAll('.instrument-card'));
 const btnStartCamera = document.getElementById('btn-start-camera');
 const btnStartMouse = document.getElementById('btn-start-mouse');
 const btnUnlockAudio = document.getElementById('btn-unlock-audio');
@@ -1381,9 +1384,106 @@ async function applyOptimalTrackSettings(track) {
   }
 }
 
+// --- Palco Interativo da Tela Inicial ---
+let selectedHeroMode = 'guitar'; // 'guitar' | 'acoustic' | 'harp'
+let initialPresetApplied = false;
+
+const HERO_MODE_TIMBRE = {
+  guitar: 'electric_clean',
+  acoustic: 'acoustic_steel',
+  harp: 'harp',
+};
+
+const heroStage = heroCanvas
+  ? new HeroStage(heroCanvas, (str, u, velocity, pan) => {
+      if (!synth.isRunning) return;
+      synth.pluck(str.freq, {
+        velocity: velocity * 0.78,
+        pluckPos: u,
+        pan,
+        timbreId: HERO_MODE_TIMBRE[selectedHeroMode] || 'electric_clean',
+        midi: str.midi,
+        stringNumber: str.stringNumber,
+      });
+    })
+  : null;
+
+if (heroStage && !overlay.classList.contains('hidden')) {
+  heroStage.start();
+}
+
+function selectHeroMode(mode, playPreview = true) {
+  if (!HERO_MODE_TIMBRE[mode]) return;
+  selectedHeroMode = mode;
+
+  for (const card of instrumentCards) {
+    const isActive = card.dataset.mode === mode;
+    card.classList.toggle('active', isActive);
+    card.setAttribute('aria-pressed', String(isActive));
+  }
+
+  const timbreId = HERO_MODE_TIMBRE[mode];
+  synth.setTimbre(timbreId);
+  selectTimbre.value = timbreId;
+  syncAmpSlidersFromSynth();
+  heroStage?.setMode(mode);
+
+  if (playPreview) {
+    synth.unlock().then((ok) => {
+      if (!ok) return;
+      const previewMidi = mode === 'harp' ? 60 : 52; // C4 ou E3
+      const previewFreq = 440 * Math.pow(2, (previewMidi - 69) / 12);
+      synth.pluck(previewFreq, {
+        velocity: 0.55,
+        pluckPos: 0.48,
+        pan: 0,
+        timbreId,
+        midi: previewMidi,
+        stringNumber: 4,
+      });
+    });
+  }
+}
+
+for (const card of instrumentCards) {
+  card.addEventListener('click', () => {
+    selectHeroMode(card.dataset.mode, true);
+  });
+}
+
+// Desbloqueia áudio no primeiro clique no overlay para que passar o mouse nas cordas já produza som
+overlay.addEventListener(
+  'pointerdown',
+  () => {
+    if (!overlay.classList.contains('hidden')) {
+      synth.unlock();
+      synth.preloadInstrument(HERO_MODE_TIMBRE[selectedHeroMode]);
+    }
+  },
+  { passive: true }
+);
+
+async function applyInitialHeroInstrument() {
+  if (initialPresetApplied) return;
+  initialPresetApplied = true;
+
+  const timbreId = HERO_MODE_TIMBRE[selectedHeroMode] || 'electric_clean';
+  synth.setTimbre(timbreId);
+  selectTimbre.value = timbreId;
+  syncAmpSlidersFromSynth();
+
+  if (selectedHeroMode === 'harp') {
+    setPlayLock(false);
+    createHarpPreset();
+  } else {
+    await createGuitarPreset('open');
+  }
+}
+
 async function startCamera(requestedFacing = facingMode, deviceId = selectedDeviceId) {
   synth.unlock();
   overlay.classList.add('hidden');
+  heroStage?.stop();
   setStatus('Solicitando acesso à câmera em alta definição...', 'loading');
 
   try {
@@ -1424,6 +1524,9 @@ async function startCamera(requestedFacing = facingMode, deviceId = selectedDevi
     btnCamera.textContent = 'Câmera ON';
     btnFlipCamera.textContent =
       facingMode === 'user' ? 'Câmera: Frontal' : 'Câmera: Traseira';
+
+    await applyInitialHeroInstrument();
+
     const resTag = actualW && actualH ? ` · ${actualW}×${actualH}` : '';
     setStatus(`Rastreio 3D ativo${resTag}`, 'live');
     updateAudioBanner();
@@ -1434,6 +1537,7 @@ async function startCamera(requestedFacing = facingMode, deviceId = selectedDevi
     console.error(err);
     setStatus(`Câmera indisponível (${err.name}). Usando modo Mouse.`, 'idle');
     enableMouseMode(true);
+    await applyInitialHeroInstrument();
     updateAudioBanner();
   }
 }
@@ -1462,8 +1566,9 @@ btnStartCamera.addEventListener('click', () => startCamera('user', ''));
 btnStartMouse.addEventListener('click', async () => {
   await synth.unlock();
   overlay.classList.add('hidden');
+  heroStage?.stop();
   enableMouseMode(true);
-  await createGuitarPreset('open');
+  await applyInitialHeroInstrument();
   updateAudioBanner();
 });
 

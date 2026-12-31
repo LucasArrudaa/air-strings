@@ -3,7 +3,12 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Air Strings — Guitarra & Harpa no Ar (MediaPipe + Samples Reais)</title>
+  <meta name="description" content="Toque guitarra elétrica, violão acústico e harpa no ar usando sua webcam e suas mãos com sons reais e rastreio 3D no navegador." />
+  <title>Air Strings — Guitarra & Harpa no Ar</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23090d16'/%3E%3Cline x1='10' y1='20' x2='54' y2='24' stroke='%23fbbf24' stroke-width='4' stroke-linecap='round'/%3E%3Cline x1='10' y1='32' x2='54' y2='36' stroke='%23f59e0b' stroke-width='3.5' stroke-linecap='round'/%3E%3Cline x1='10' y1='44' x2='54' y2='48' stroke='%2338bdf8' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700&family=Syne:wght@700;800&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="./style.css" />
 </head>
 <body>
@@ -16,7 +21,7 @@
       <div class="brand">
         <span class="dot" id="status-dot"></span>
         <div>
-          <h1>Air Strings</h1>
+          <span class="brand-title">Air Strings</span>
           <p id="status-text">Pronto para iniciar</p>
         </div>
       </div>
@@ -164,27 +169,146 @@
       </div>
     </footer>
 
-    <!-- Overlay Inicial -->
-    <div id="start-overlay" class="overlay">
-      <div class="overlay-card">
-        <h2>Air Strings</h2>
-        <p class="subtitle">
-          Guitarra e harpa no ar com <strong>MediaPipe Hands 3D</strong>, <strong>samples reais de guitarra/violão</strong>, amplificador Web Audio e <strong>Canvas 2D</strong>.
-        </p>
-        <ul class="instructions">
-          <li><span>1</span> Clique em <strong>🎸 Guitarra (6)</strong> para tocar com <strong>sons reais</strong> por corda e trocar acordes ao vivo.</li>
-          <li><span>2</span> Para criar novas cordas, faça <strong>pinça firme (~0.2s)</strong> e estique — movimentos rápidos são ignorados!</li>
-          <li><span>3</span> Ative <strong>🔒 Só Tocar</strong> para fazer batidas livres e ajuste <strong>Drive, Tone e Câmera Full HD</strong> em <strong>⚙️ Ajustes</strong>.</li>
-        </ul>
-        <div class="overlay-actions">
-          <button id="btn-start-camera" class="btn btn-primary btn-lg" type="button">Iniciar com Câmera</button>
-          <button id="btn-start-mouse" class="btn btn-lg" type="button">Testar com Mouse / Toque</button>
+    <!-- Tela Inicial — Palco Interativo Vivo -->
+    <section id="start-overlay" class="overlay" aria-label="Boas-vindas ao Air Strings">
+      <canvas id="hero-strings-canvas" aria-hidden="true"></canvas>
+      <div class="hero-vignette" aria-hidden="true"></div>
+
+      <div class="hero-stage-content">
+        <div class="hero-header">
+          <h1 class="hero-title">Air Strings</h1>
+          <p class="hero-subtitle">
+            Transforme o ar em uma guitarra, violão ou harpa usando apenas suas mãos.
+          </p>
         </div>
-        <p class="note">
-          Câmera processada 100% local no navegador. Nenhum vídeo sai do seu dispositivo.
+
+        <div class="instrument-picker" role="radiogroup" aria-label="Escolha o instrumento inicial">
+          <button
+            class="instrument-card active"
+            type="button"
+            data-mode="guitar"
+            aria-pressed="true"
+          >
+            <div class="instrument-card-top">
+              <span class="instrument-icon" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="m11.9 12.1 4.514-4.514" />
+                  <path d="M20.1 2.3a1 1 0 0 0-1.4 0l-1.114 1.114A2 2 0 0 0 17 4.828v1.344a2 2 0 0 1-.586 1.414A2 2 0 0 1 17.828 7h1.344a2 2 0 0 0 1.414-.586L21.7 5.3a1 1 0 0 0 0-1.4z" />
+                  <path d="m6 16 2 2" />
+                  <path d="M8.23 9.85A3 3 0 0 1 11 8a5 5 0 0 1 5 5 3 3 0 0 1-1.85 2.77l-.92.38A2 2 0 0 0 12 18a4 4 0 0 1-4 4 6 6 0 0 1-6-6 4 4 0 0 1 4-4 2 2 0 0 0 1.85-1.23z" />
+                </svg>
+              </span>
+              <span class="instrument-check" aria-hidden="true">✓</span>
+            </div>
+            <span class="instrument-name">Guitarra Elétrica</span>
+            <span class="instrument-desc">6 cordas reais (E A D G B E), acordes ao vivo e overdrive.</span>
+          </button>
+
+          <button
+            class="instrument-card"
+            type="button"
+            data-mode="acoustic"
+            aria-pressed="false"
+          >
+            <div class="instrument-card-top">
+              <span class="instrument-icon" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="12" cy="14" r="7" />
+                  <circle cx="12" cy="14" r="2.2" />
+                  <path d="M12 2v5" />
+                  <path d="M9.5 3h5" />
+                </svg>
+              </span>
+              <span class="instrument-check" aria-hidden="true">✓</span>
+            </div>
+            <span class="instrument-name">Violão Acústico</span>
+            <span class="instrument-desc">Samples reais de cordas de aço e nylon com timbre quente.</span>
+          </button>
+
+          <button
+            class="instrument-card"
+            type="button"
+            data-mode="harp"
+            aria-pressed="false"
+          >
+            <div class="instrument-card-top">
+              <span class="instrument-icon" aria-hidden="true">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M4 20h16" />
+                  <path d="M6 20V5c4 0 9 3 12 7v8" />
+                  <path d="M10 20V7" />
+                  <path d="M14 20V9.5" />
+                </svg>
+              </span>
+              <span class="instrument-check" aria-hidden="true">✓</span>
+            </div>
+            <span class="instrument-name">Harpa Livre</span>
+            <span class="instrument-desc">Desenhe cordas no ar com pinça e faça slide ao vivo.</span>
+          </button>
+        </div>
+
+        <div class="hero-actions">
+          <button id="btn-start-camera" class="btn-hero-primary" type="button">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z" />
+              <circle cx="12" cy="13" r="3" />
+            </svg>
+            Ligar Câmera e Tocar
+          </button>
+          <button id="btn-start-mouse" class="btn-hero-secondary" type="button">
+            Testar com Mouse / Toque
+          </button>
+        </div>
+
+        <div class="hero-guides" aria-label="Como tocar">
+          <div class="hero-guide-item">
+            <span class="hero-guide-icon" aria-hidden="true">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M18 11V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2" />
+                <path d="M14 10V4a2 2 0 0 0-2-2a2 2 0 0 0-2 2v2" />
+                <path d="M10 10.5V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2v8" />
+                <path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15" />
+              </svg>
+            </span>
+            <div class="hero-guide-text">
+              <strong>Bata nas cordas</strong>
+              <span>Passe os dedos rápido ou devagar para controlar a força.</span>
+            </div>
+          </div>
+
+          <div class="hero-guide-item">
+            <span class="hero-guide-icon" aria-hidden="true">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M9 18V5l12-2v13" />
+                <circle cx="6" cy="18" r="3" />
+                <circle cx="18" cy="16" r="3" />
+              </svg>
+            </span>
+            <div class="hero-guide-text">
+              <strong>Acordes ao vivo</strong>
+              <span>Troque entre Em, G, C, D, Am e E5 com 1 clique ou teclas 1–7.</span>
+            </div>
+          </div>
+
+          <div class="hero-guide-item">
+            <span class="hero-guide-icon" aria-hidden="true">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <rect width="18" height="11" x="3" y="11" rx="2" ry="2" />
+                <path d="M7 11V7a5 5 0 0 1 10 0v4" />
+              </svg>
+            </span>
+            <div class="hero-guide-text">
+              <strong>Zero linhas acidentais</strong>
+              <span>Pinça 3D firme (~0,2s) ou trava 🔒 Só Tocar para batidas livres.</span>
+            </div>
+          </div>
+        </div>
+
+        <p class="hero-footnote">
+          Passe o mouse sobre as cordas do fundo para sentir o palco &bull; Câmera processada 100% local no navegador.
         </p>
       </div>
-    </div>
+    </section>
   </div>
 
   <script type="module" src="./main.js"></script>
