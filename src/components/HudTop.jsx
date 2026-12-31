@@ -1,0 +1,36 @@
+import React from 'react';
+
+export default function HudTop({
+  statusText,
+  statusMode,
+  inferenceMs,
+  stringCount,
+  lastNote,
+}) {
+  return (
+    <header className="hud-top">
+      <div className="brand">
+        <span className={`dot${statusMode !== 'idle' ? ` ${statusMode}` : ''}`} />
+        <div>
+          <span className="brand-title">Air Strings</span>
+          <p>{statusText}</p>
+        </div>
+      </div>
+
+      <div className="metrics">
+        <div className="metric">
+          <span className="label">Rastreio</span>
+          <span className="value">{inferenceMs}</span>
+        </div>
+        <div className="metric">
+          <span className="label">Cordas</span>
+          <span className="value">{stringCount}</span>
+        </div>
+        <div className="metric">
+          <span className="label">Nota</span>
+          <span className="value">{lastNote}</span>
+        </div>
+      </div>
+    </header>
+  );
+}
