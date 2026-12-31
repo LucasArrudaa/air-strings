@@ -37,12 +37,12 @@ export const HAND_CONNECTIONS = [
   [0, 17],                              // Base da palma
 ];
 
-// Parâmetros anti-fantasma para pinça intencional
-const PINCH_ENTER_RATIO_3D = 0.31;     // Distância 3D normalizada para iniciar pinça
-const PINCH_EXIT_RATIO_3D = 0.45;      // Histerese para soltar pinça
-const PINCH_CONFIRM_MS = 170;          // Tempo mínimo segurando a pinça antes de ativar
-const PINCH_RELEASE_GRACE_MS = 70;     // Tolerância contra 1-2 frames ruidosos enquanto segura
-const MAX_START_SPEED_NORM = 1.65;     // Velocidade máxima da mão (larguras de tela/s) para iniciar pinça
+// Parâmetros responsivos para pinça natural (1 ou 2 mãos)
+const PINCH_ENTER_RATIO = 0.44;        // Distância normalizada para iniciar pinça
+const PINCH_EXIT_RATIO = 0.62;         // Histerese generosa para não soltar enquanto estica
+const PINCH_CONFIRM_MS = 65;           // Confirmação rápida (~2 frames)
+const PINCH_RELEASE_GRACE_MS = 120;    // Tolerância contra frames ruidosos enquanto segura
+const MAX_START_SPEED_NORM = 3.2;      // Permite fazer pinça mesmo movimentando as mãos
 
 /**
  * Filtro One-Euro (Casiez et al., 2012):
@@ -224,16 +224,23 @@ export class HandTracker {
         };
       });
 
-      // Cálculo 3D real usando worldLandmarks (em metros, imune à rotação de perfil da mão!)
+      // Combina distância 2D (visual na câmera) + 3D (worldLandmarks) para não falhar por ruído de profundidade Z
       const palm3D = Math.max(
         0.03,
         dist3D(wlm[0], wlm[9]),
         dist3D(wlm[5], wlm[17]) * 1.15
       );
-      const pinchDist3D = dist3D(wlm[4], wlm[8]);
-      const pinchRatio = pinchDist3D / palm3D;
+      const pinchRatio3D = dist3D(wlm[4], wlm[8]) / palm3D;
 
-      // Calcula velocidade da mão (pulso + ponta do indicador) para barrar movimentos bruscos
+      const palm2D = Math.max(
+        0.04,
+        Math.hypot(lm[0].x - lm[9].x, lm[0].y - lm[9].y),
+        Math.hypot(lm[5].x - lm[17].x, lm[5].y - lm[17].y) * 1.15
+      );
+      const pinchRatio2D = Math.hypot(lm[4].x - lm[8].x, lm[4].y - lm[8].y) / palm2D;
+      const pinchRatio = Math.min(pinchRatio2D, pinchRatio3D);
+
+      // Calcula velocidade da mão para evitar disparos apenas em movimentos extremos
       let meta = this.pinchMeta.get(handKey);
       if (!meta) {
         meta = {
@@ -259,8 +266,8 @@ export class HandTracker {
       let pinchProgress = 0;
 
       if (meta.active) {
-        // Já está em pinça: usa histerese + pequena janela de graça para não soltar por 1 frame ruidoso
-        if (pinchRatio < PINCH_EXIT_RATIO_3D) {
+        // Já está em pinça: usa histerese + janela de graça para não soltar enquanto estica
+        if (pinchRatio < PINCH_EXIT_RATIO) {
           meta.lostSince = 0;
           pinchProgress = 1;
         } else {
@@ -275,10 +282,8 @@ export class HandTracker {
           }
         }
       } else {
-        // Não está em pinça ainda: exige distância 3D fechada, sem punho fechado, sem movimento brusco,
-        // e mantida continuamente por PINCH_CONFIRM_MS
-        const validCandidate =
-          pinchRatio < PINCH_ENTER_RATIO_3D && !fist && !isFastMove;
+        // Permite dedos restantes dobrados naturalmente ao fazer pinça (mão esquerda ou duas mãos)
+        const validCandidate = pinchRatio < PINCH_ENTER_RATIO && !isFastMove;
 
         if (validCandidate) {
           if (!meta.candidateSince) meta.candidateSince = t0;

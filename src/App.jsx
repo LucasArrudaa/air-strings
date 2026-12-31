@@ -20,9 +20,9 @@ import HudTop from './components/HudTop.jsx';
 import HudBottom from './components/HudBottom.jsx';
 import SettingsPanel from './components/SettingsPanel.jsx';
 
-const MIN_STRING_LENGTH = 85;
-const MIN_HOLD_MS = 230;
-const GRAB_ENDPOINT_RADIUS = 38;
+const MIN_STRING_LENGTH = 65;
+const MIN_HOLD_MS = 90;
+const GRAB_ENDPOINT_RADIUS = 42;
 const PLUCK_COOLDOWN_MS = 95;
 const STRING_MIN_RETRIGGER_MS = 65;
 const FINGER_COLORS = ['#fbbf24', '#38bdf8', '#34d399', '#f472b6', '#c084fc', '#22d3ee'];
