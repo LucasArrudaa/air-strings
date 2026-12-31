@@ -24,7 +24,8 @@ const MIN_STRING_LENGTH = 85;
 const MIN_HOLD_MS = 230;
 const GRAB_ENDPOINT_RADIUS = 38;
 const PLUCK_COOLDOWN_MS = 95;
-const FINGER_COLORS = ['#fbbf24', '#38bdf8', '#34d399', '#f472b6', '#c084fc'];
+const STRING_MIN_RETRIGGER_MS = 65;
+const FINGER_COLORS = ['#fbbf24', '#38bdf8', '#34d399', '#f472b6', '#c084fc', '#22d3ee'];
 const CHORD_KEYS = ['open', 'Em', 'G', 'C', 'D', 'Am', 'E5'];
 
 const HERO_MODE_TIMBRE = {
@@ -253,7 +254,10 @@ export default function App() {
     if (voice) {
       str.activeVoices = (str.activeVoices || []).filter((v) => v.isActive());
       str.activeVoices.push(voice);
-      if (str.activeVoices.length > 4) str.activeVoices.shift();
+      while (str.activeVoices.length > 2) {
+        const oldest = str.activeVoices.shift();
+        oldest?.stop?.();
+      }
     }
 
     str.bendOffset = 0;
@@ -471,12 +475,17 @@ export default function App() {
 
       if (mode === 'harp') {
         setPlayLockMode(false);
-        createHarpPreset();
+        const rt = runtimeRef.current;
+        rt.strings.length = 0;
+        rt.heldString = null;
+        rt.mouseDraft = null;
+        syncStringsMeta();
+        setStatus('Harpa Livre: crie suas cordas do zero', 'live');
       } else {
         await createGuitarPreset('open', targetTimbre);
       }
     },
-    [createGuitarPreset, createHarpPreset, syncAmpFromSynth]
+    [createGuitarPreset, setStatus, syncAmpFromSynth, syncStringsMeta]
   );
 
   const startCamera = useCallback(
@@ -708,7 +717,7 @@ export default function App() {
       if (!prev) return;
       const dt = Math.max(4, now - prev.time);
       const dist = Math.hypot(curr.x - prev.x, curr.y - prev.y);
-      if (dist < 1.4 || dt > 180) return;
+      if (dist < 1.4 || dt > 320) return;
 
       const speedNorm = (dist / Math.max(1, rt.width)) / (dt / 1000);
       const velocity = Math.max(0.12, Math.min(1, (speedNorm - 0.08) / 2.0));
@@ -716,6 +725,7 @@ export default function App() {
       const targets = extraTarget ? [...rt.strings, extraTarget] : rt.strings;
       for (const str of targets) {
         if (str !== extraTarget && now - str.createdAt < 220) continue;
+        if (now - (str.lastPluckedAt || 0) < STRING_MIN_RETRIGGER_MS) continue;
         const cdKey = `${str.id}_${cooldownGroupKey}`;
         const lastHit = rt.pluckCooldowns.get(cdKey) || 0;
         if (now - lastHit < PLUCK_COOLDOWN_MS) continue;
@@ -898,6 +908,28 @@ export default function App() {
           const isTip = FINGERTIP_INDICES.includes(ptIdx);
           if (isTip) freeFingertips.push(hand.points[ptIdx]);
           checkFingerCrossing(key, hand.points[ptIdx], now, groupKey, isTip, playableHeld);
+        }
+
+        if (hand.palmCenter) {
+          const palmKey = `${hand.id}_palmCenter`;
+          activeKeys.add(palmKey);
+          if (isHoldingHand) {
+            rt.prevFingertips.set(palmKey, {
+              x: hand.palmCenter.x,
+              y: hand.palmCenter.y,
+              time: now,
+            });
+          } else {
+            freeFingertips.push(hand.palmCenter);
+            checkFingerCrossing(
+              palmKey,
+              hand.palmCenter,
+              now,
+              `${hand.id}_palm`,
+              true,
+              playableHeld
+            );
+          }
         }
       }
 
@@ -1178,6 +1210,19 @@ export default function App() {
           ctx.fillStyle = '#ffffff';
           ctx.shadowBlur = 0;
           ctx.fill();
+        }
+
+        if (hand.palmCenter) {
+          ctx.beginPath();
+          ctx.arc(hand.palmCenter.x, hand.palmCenter.y, 7, 0, Math.PI * 2);
+          ctx.fillStyle = 'rgba(34, 211, 238, 0.32)';
+          ctx.strokeStyle = '#22d3ee';
+          ctx.lineWidth = 2;
+          ctx.shadowColor = '#22d3ee';
+          ctx.shadowBlur = 12;
+          ctx.fill();
+          ctx.stroke();
+          ctx.shadowBlur = 0;
         }
 
         if (pinchingActive) {
@@ -1479,6 +1524,36 @@ export default function App() {
     }
   }, [blackBgMode, cameraActive, setStatus]);
 
+  const handleBackToStart = useCallback(() => {
+    const rt = runtimeRef.current;
+    synthRef.current.stopAll();
+    stopCurrentCamera();
+    if (videoRef.current) {
+      videoRef.current.srcObject = null;
+      videoRef.current.style.visibility = 'visible';
+    }
+    trackerRef.current.resetSmoothing();
+    rt.strings.length = 0;
+    rt.heldString = null;
+    rt.mouseDraft = null;
+    rt.latestHands = [];
+    rt.particles.length = 0;
+    rt.shockwaves.length = 0;
+    rt.prevFingertips.clear();
+    rt.fingertipTrails.clear();
+    rt.pluckCooldowns.clear();
+    syncStringsMeta();
+    setCameraActive(false);
+    setMouseMode(false);
+    setPlayLockMode(false);
+    setSettingsOpen(false);
+    setAudioBlocked(false);
+    setLastNote('--');
+    setInferenceMs('-- ms');
+    setStatus('Pronto para iniciar', 'idle');
+    setStarted(false);
+  }, [setStatus, stopCurrentCamera, syncStringsMeta]);
+
   return (
     <div id="app">
       <video
@@ -1499,6 +1574,7 @@ export default function App() {
             inferenceMs={inferenceMs}
             stringCount={stringCount}
             lastNote={lastNote}
+            onBack={handleBackToStart}
           />
 
           {audioBlocked && (

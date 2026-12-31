@@ -13,8 +13,9 @@ const HAND_MODEL_URL =
 
 // Índices dos 21 landmarks do MediaPipe Hands
 export const FINGERTIP_INDICES = [4, 8, 12, 16, 20];
-// 20 pontos ativos por mão (todas as 4 articulações de cada um dos 5 dedos)
+// 21 pontos ativos por mão (pulso/base da palma + todas as 4 articulações de cada um dos 5 dedos)
 export const ACTIVE_POINT_INDICES = [
+  0,                // Pulso / base da palma
   1, 2, 3, 4,       // Polegar
   5, 6, 7, 8,       // Indicador
   9, 10, 11, 12,    // Médio
@@ -23,7 +24,7 @@ export const ACTIVE_POINT_INDICES = [
 ];
 
 export function getFingerGroup(landmarkIdx) {
-  if (landmarkIdx <= 0) return -1;
+  if (landmarkIdx <= 0) return 5; // Grupo da palma/pulso
   return Math.floor((landmarkIdx - 1) / 4);
 }
 
@@ -128,9 +129,9 @@ export class HandTracker {
     const commonOptions = {
       runningMode: 'VIDEO',
       numHands: 2,
-      minHandDetectionConfidence: 0.62,
-      minHandPresenceConfidence: 0.62,
-      minTrackingConfidence: 0.65,
+      minHandDetectionConfidence: 0.45,
+      minHandPresenceConfidence: 0.45,
+      minTrackingConfidence: 0.48,
     };
 
     try {
@@ -196,8 +197,8 @@ export class HandTracker {
       const wlm = worldHands[i] || lm;
       const handedness = handednessList[i]?.[0];
       const confidence = handedness?.score ?? 1;
-      // Ignora detecções com confiança baixa (comum em motion blur)
-      if (confidence < 0.58) continue;
+      // Ignora apenas detecções muito ruidosas (permite palma rápida ou inclinada)
+      if (confidence < 0.35) continue;
 
       const label = handedness?.categoryName || `Hand${i}`;
       const handKey = seenKeys.has(label) ? `${label}_${i}` : label;
@@ -299,10 +300,16 @@ export class HandTracker {
         y: (points[4].y + points[8].y) * 0.5,
       };
 
+      const palmCenter = {
+        x: (points[0].x + points[5].x + points[9].x + points[13].x + points[17].x) / 5,
+        y: (points[0].y + points[5].y + points[9].y + points[13].y + points[17].y) / 5,
+      };
+
       hands.push({
         id: handKey,
         label,
         points,
+        palmCenter,
         isPinching: meta.active,
         pinchProgress,
         pinchRatio,

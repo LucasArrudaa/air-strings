@@ -134,6 +134,13 @@ export class GuitarAudioEngine {
     this.pendingLoads = new Map();    // `${soundfont}_${midi}` -> Promise
     this.driveCurveCache = new Map(); // roundedDrive -> Float32Array
     this.onSampleStatus = null;       // (msg, loadedCount, totalCount) => void
+    this.activeVoices = new Set();
+    this.maxPolyphony = 16;
+  }
+
+  stopAll() {
+    for (const v of [...this.activeVoices]) v.stop();
+    for (const v of [...this.ks.activeVoices]) v.stop();
   }
 
   get state() {
@@ -331,6 +338,13 @@ export class GuitarAudioEngine {
     const sampleFreq = midiToFreq(cached.midi);
     const initialRate = Math.max(0.25, Math.min(4.0, freq / sampleFreq));
 
+    // Limite global de polifonia para evitar sobrecarga no thread de áudio
+    while (this.activeVoices.size >= this.maxPolyphony) {
+      const oldest = this.activeVoices.values().next().value;
+      if (!oldest) break;
+      oldest.stop();
+    }
+
     const src = ctx.createBufferSource();
     src.buffer = cached.entry.buffer;
     src.playbackRate.setValueAtTime(initialRate, now);
@@ -349,6 +363,7 @@ export class GuitarAudioEngine {
     );
     toneFilter.Q.value = 0.75 + bridgeFactor * 0.5;
 
+    const nodesToDisconnect = [src, toneFilter];
     let chainEnd = toneFilter;
     src.connect(toneFilter);
 
@@ -374,6 +389,7 @@ export class GuitarAudioEngine {
       preGain.connect(shaper);
       shaper.connect(cabFilter);
       chainEnd = cabFilter;
+      nodesToDisconnect.push(preGain, shaper, cabFilter);
     }
 
     const gainNode = ctx.createGain();
@@ -384,6 +400,7 @@ export class GuitarAudioEngine {
     gainNode.gain.setValueAtTime(0.001, now);
     gainNode.gain.linearRampToValueAtTime(peakGain, now + 0.004);
     chainEnd.connect(gainNode);
+    nodesToDisconnect.push(gainNode);
 
     const panner = ctx.createStereoPanner ? ctx.createStereoPanner() : null;
     if (panner) {
@@ -391,15 +408,27 @@ export class GuitarAudioEngine {
       gainNode.connect(panner);
       panner.connect(this.ks.dryGain);
       panner.connect(this.ks.convolver);
+      nodesToDisconnect.push(panner);
     } else {
       gainNode.connect(this.ks.dryGain);
       gainNode.connect(this.ks.convolver);
     }
 
     let ended = false;
-    src.onended = () => {
+    let voiceHandle = null;
+    const cleanup = () => {
       ended = true;
+      if (voiceHandle) this.activeVoices.delete(voiceHandle);
+      for (const node of nodesToDisconnect) {
+        try {
+          node.disconnect();
+        } catch {
+          // Nó já desconectado
+        }
+      }
     };
+
+    src.onended = cleanup;
 
     try {
       src.start(now, cached.entry.trimOffsetSec);
@@ -407,7 +436,7 @@ export class GuitarAudioEngine {
       src.start(now);
     }
 
-    return {
+    voiceHandle = {
       baseFreq: freq,
       isActive: () => !ended,
       setFrequency: (newFreq) => {
@@ -418,13 +447,18 @@ export class GuitarAudioEngine {
       stop: () => {
         if (ended || !ctx) return;
         ended = true;
+        this.activeVoices.delete(voiceHandle);
         try {
-          gainNode.gain.setTargetAtTime(0.0001, ctx.currentTime, 0.02);
-          src.stop(ctx.currentTime + 0.09);
+          gainNode.gain.cancelScheduledValues(ctx.currentTime);
+          gainNode.gain.setTargetAtTime(0.0001, ctx.currentTime, 0.015);
+          src.stop(ctx.currentTime + 0.07);
         } catch {
-          // Já encerrado
+          cleanup();
         }
       },
     };
+
+    this.activeVoices.add(voiceHandle);
+    return voiceHandle;
   }
 }

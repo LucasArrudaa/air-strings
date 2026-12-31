@@ -78,6 +78,10 @@ export class KarplusStrongSynth {
     this.timbreId = 'harp';
     this.onStateChange = null;
     this._iosAudioUnlocked = false;
+    this.activeVoices = new Set();
+    this.maxPolyphony = 14;
+    this.bufferCache = new Map();
+    this.maxCachedBuffers = 48;
   }
 
   get state() {
@@ -241,77 +245,99 @@ export class KarplusStrongSynth {
     const sr = this.ctx.sampleRate;
     const vel = Math.max(0.08, Math.min(1, velocity));
 
-    // Duração mais longa para notas graves, mais curta para agudas
-    const rawDuration = Math.max(1.5, Math.min(4.4, (3.6 - Math.log2(targetFreq / 65) * 0.40) * timbre.durationScale));
-    const totalSamples = Math.floor(sr * rawDuration);
+    // Duração equilibrada: longa o suficiente para sustain natural sem travar a main thread
+    const rawDuration = Math.max(
+      1.2,
+      Math.min(3.0, (3.1 - Math.log2(targetFreq / 65) * 0.36) * timbre.durationScale)
+    );
 
-    // Delay fracionário para afinação precisa em todas as 24 notas
-    const exactPeriod = sr / targetFreq;
-    const period = Math.max(2, Math.floor(exactPeriod));
-    const frac = exactPeriod - period;
+    const cacheKey = `${timbre.id}_${Math.round(targetFreq * 2)}_${Math.round(vel * 4)}_${Math.round(pluckPos * 3)}`;
+    let buffer = this.bufferCache.get(cacheKey);
 
-    // 1. Excitação inicial (burst de ruído branco filtrado por brilho + posição do dedilhado)
-    const ring = new Float32Array(period + 1);
-    const bright = 0.18 + vel * 0.82;
-    const exciteAlpha = Math.min(0.98, timbre.exciteMin + bright * timbre.exciteScale);
+    if (!buffer) {
+      const totalSamples = Math.floor(sr * rawDuration);
 
-    let last = 0;
-    let mean = 0;
-    for (let i = 0; i < period; i++) {
-      const white = Math.random() * 2 - 1;
-      last = last + exciteAlpha * (white - last);
-      ring[i] = last;
-      mean += last;
-    }
-    mean /= period;
-    for (let i = 0; i < period; i++) {
-      ring[i] -= mean;
-    }
+      // Delay fracionário para afinação precisa em todas as 24 notas
+      const exactPeriod = sr / targetFreq;
+      const period = Math.max(2, Math.floor(exactPeriod));
+      const frac = exactPeriod - period;
 
-    // Filtro pente (pick-position comb filter): simula tocar perto da ponte vs. meio da corda
-    const pickDelay = Math.max(1, Math.min(period - 1, Math.floor(pluckPos * period)));
-    const temp = new Float32Array(period);
-    for (let i = 0; i < period; i++) {
-      const idx = (i - pickDelay + period) % period;
-      temp[i] = ring[i] - timbre.combMix * ring[idx];
-    }
-    for (let i = 0; i < period; i++) {
-      ring[i] = temp[i];
-    }
+      // 1. Excitação inicial (burst de ruído branco filtrado por brilho + posição do dedilhado)
+      const ring = new Float32Array(period + 1);
+      const bright = 0.18 + vel * 0.82;
+      const exciteAlpha = Math.min(0.98, timbre.exciteMin + bright * timbre.exciteScale);
 
-    // 2. Loop Karplus-Strong (1983) com filtro all-pass para afinação fracionária exata
-    const buffer = this.ctx.createBuffer(1, totalSamples, sr);
-    const out = buffer.getChannelData(0);
-
-    const baseDecay = 0.9945 + Math.min(0.0042, (1 / Math.sqrt(targetFreq)) * 0.032) + timbre.decayBias;
-    const decay = Math.max(0.985, Math.min(0.9991, baseDecay - (1 - vel) * 0.0018));
-    const blend = Math.min(0.94, timbre.blendBase + bright * timbre.blendScale);
-
-    let ptr = 0;
-    let prevDelayed = ring[period - 1];
-    let allpassPrevIn = 0;
-    let allpassPrevOut = 0;
-    const allpassCoeff = (1 - frac) / (1 + frac);
-
-    for (let i = 0; i < totalSamples; i++) {
-      const current = ring[ptr];
-      const filtered = decay * (blend * current + (1 - blend) * prevDelayed);
-      prevDelayed = current;
-
-      const tuned = allpassCoeff * (filtered - allpassPrevOut) + allpassPrevIn;
-      allpassPrevIn = filtered;
-      allpassPrevOut = tuned;
-
-      ring[ptr] = tuned;
-      let sample = tuned;
-      const tailStart = totalSamples * 0.93;
-      if (i > tailStart) {
-        sample *= 1 - (i - tailStart) / (totalSamples - tailStart);
+      let last = 0;
+      let mean = 0;
+      for (let i = 0; i < period; i++) {
+        const white = Math.random() * 2 - 1;
+        last = last + exciteAlpha * (white - last);
+        ring[i] = last;
+        mean += last;
       }
-      out[i] = sample;
+      mean /= period;
+      for (let i = 0; i < period; i++) {
+        ring[i] -= mean;
+      }
 
-      ptr++;
-      if (ptr >= period) ptr = 0;
+      // Filtro pente (pick-position comb filter): simula tocar perto da ponte vs. meio da corda
+      const pickDelay = Math.max(1, Math.min(period - 1, Math.floor(pluckPos * period)));
+      const temp = new Float32Array(period);
+      for (let i = 0; i < period; i++) {
+        const idx = (i - pickDelay + period) % period;
+        temp[i] = ring[i] - timbre.combMix * ring[idx];
+      }
+      for (let i = 0; i < period; i++) {
+        ring[i] = temp[i];
+      }
+
+      // 2. Loop Karplus-Strong (1983) com filtro all-pass para afinação fracionária exata
+      buffer = this.ctx.createBuffer(1, totalSamples, sr);
+      const out = buffer.getChannelData(0);
+
+      const baseDecay = 0.9945 + Math.min(0.0042, (1 / Math.sqrt(targetFreq)) * 0.032) + timbre.decayBias;
+      const decay = Math.max(0.985, Math.min(0.9991, baseDecay - (1 - vel) * 0.0018));
+      const blend = Math.min(0.94, timbre.blendBase + bright * timbre.blendScale);
+
+      let ptr = 0;
+      let prevDelayed = ring[period - 1];
+      let allpassPrevIn = 0;
+      let allpassPrevOut = 0;
+      const allpassCoeff = (1 - frac) / (1 + frac);
+
+      for (let i = 0; i < totalSamples; i++) {
+        const current = ring[ptr];
+        const filtered = decay * (blend * current + (1 - blend) * prevDelayed);
+        prevDelayed = current;
+
+        const tuned = allpassCoeff * (filtered - allpassPrevOut) + allpassPrevIn;
+        allpassPrevIn = filtered;
+        allpassPrevOut = tuned;
+
+        ring[ptr] = tuned;
+        let sample = tuned;
+        const tailStart = totalSamples * 0.93;
+        if (i > tailStart) {
+          sample *= 1 - (i - tailStart) / (totalSamples - tailStart);
+        }
+        out[i] = sample;
+
+        ptr++;
+        if (ptr >= period) ptr = 0;
+      }
+
+      this.bufferCache.set(cacheKey, buffer);
+      if (this.bufferCache.size > this.maxCachedBuffers) {
+        const oldestKey = this.bufferCache.keys().next().value;
+        if (oldestKey !== undefined) this.bufferCache.delete(oldestKey);
+      }
+    }
+
+    // Limite global de polifonia: encerra a voz mais antiga antes de acumular
+    while (this.activeVoices.size >= this.maxPolyphony) {
+      const oldest = this.activeVoices.values().next().value;
+      if (!oldest) break;
+      oldest.stop();
     }
 
     // 3. Reprodução com controle ao vivo de playbackRate (para Slide / Pitch Bend)
@@ -343,13 +369,26 @@ export class KarplusStrongSynth {
     }
 
     let ended = false;
-    src.onended = () => {
+    let voiceHandle = null;
+    const cleanup = () => {
+      if (ended && !this.activeVoices.has(voiceHandle)) return;
       ended = true;
+      if (voiceHandle) this.activeVoices.delete(voiceHandle);
+      try {
+        src.disconnect();
+        toneFilter.disconnect();
+        gainNode.disconnect();
+        panner?.disconnect();
+      } catch {
+        // Nós já desconectados
+      }
     };
+
+    src.onended = cleanup;
     src.start();
 
     const baseFreq = freq;
-    return {
+    voiceHandle = {
       baseFreq,
       isActive: () => !ended,
       /**
@@ -363,13 +402,18 @@ export class KarplusStrongSynth {
       stop: () => {
         if (ended || !this.ctx) return;
         ended = true;
+        this.activeVoices.delete(voiceHandle);
         try {
-          gainNode.gain.setTargetAtTime(0.0001, this.ctx.currentTime, 0.02);
-          src.stop(this.ctx.currentTime + 0.08);
+          gainNode.gain.cancelScheduledValues(this.ctx.currentTime);
+          gainNode.gain.setTargetAtTime(0.0001, this.ctx.currentTime, 0.015);
+          src.stop(this.ctx.currentTime + 0.06);
         } catch {
-          // Já encerrado
+          cleanup();
         }
       },
     };
+
+    this.activeVoices.add(voiceHandle);
+    return voiceHandle;
   }
 }

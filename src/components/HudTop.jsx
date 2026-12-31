@@ -1,4 +1,5 @@
 import React from 'react';
+import { ArrowLeft } from 'lucide-react';
 
 export default function HudTop({
   statusText,
@@ -6,14 +7,30 @@ export default function HudTop({
   inferenceMs,
   stringCount,
   lastNote,
+  onBack,
 }) {
   return (
     <header className="hud-top">
-      <div className="brand">
-        <span className={`dot${statusMode !== 'idle' ? ` ${statusMode}` : ''}`} />
-        <div>
-          <span className="brand-title">Air Strings</span>
-          <p>{statusText}</p>
+      <div className="hud-top-left">
+        {onBack && (
+          <button
+            type="button"
+            className="btn-back"
+            onClick={onBack}
+            title="Voltar à tela inicial"
+            aria-label="Voltar à tela inicial"
+          >
+            <ArrowLeft size={15} strokeWidth={2.2} />
+            <span>Voltar</span>
+          </button>
+        )}
+
+        <div className="brand">
+          <span className={`dot${statusMode !== 'idle' ? ` ${statusMode}` : ''}`} />
+          <div>
+            <span className="brand-title">Air Strings</span>
+            <p>{statusText}</p>
+          </div>
         </div>
       </div>
 
