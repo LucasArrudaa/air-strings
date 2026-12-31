@@ -78,7 +78,7 @@ export const SCALES = Object.fromEntries(
 
 export const SCALE_24 = SCALES.hirajoshi.notes;
 
-// Afinação padrão exata de violão 6 cordas (A4 = 440 Hz), da 6ª (mais grave) à 1ª (mais aguda)
+// Afinação padrão exata de violão/guitarra 6 cordas (A4 = 440 Hz), da 6ª (mais grave) à 1ª (mais aguda)
 export const GUITAR_STANDARD_TUNING = [
   { stringNumber: 6, name: 'E2 (6ª)', shortName: 'E2', midi: 40, freq: midiToFreq(40), hue: 34, thickness: 1.35, index: 2 },
   { stringNumber: 5, name: 'A2 (5ª)', shortName: 'A2', midi: 45, freq: midiToFreq(45), hue: 40, thickness: 1.22, index: 5 },
@@ -87,6 +87,38 @@ export const GUITAR_STANDARD_TUNING = [
   { stringNumber: 2, name: 'B3 (2ª)', shortName: 'B3', midi: 59, freq: midiToFreq(59), hue: 204, thickness: 0.88, index: 14 },
   { stringNumber: 1, name: 'E4 (1ª)', shortName: 'E4', midi: 64, freq: midiToFreq(64), hue: 218, thickness: 0.78, index: 17 },
 ];
+
+const CHROMATIC_NAMES = ['C', 'C♯', 'D', 'E♭', 'E', 'F', 'F♯', 'G', 'A♭', 'A', 'B♭', 'B'];
+
+function buildGuitarChord(id, label, midis) {
+  return {
+    id,
+    label,
+    strings: midis.map((midi, i) => {
+      const base = GUITAR_STANDARD_TUNING[i];
+      const octave = Math.floor(midi / 12) - 1;
+      const shortName = `${CHROMATIC_NAMES[midi % 12]}${octave}`;
+      return {
+        ...base,
+        midi,
+        freq: midiToFreq(midi),
+        shortName,
+        name: `${shortName} (${base.stringNumber}ª)`,
+      };
+    }),
+  };
+}
+
+// Acordes reais de guitarra (6ª até 1ª corda)
+export const GUITAR_CHORDS = {
+  open: buildGuitarChord('open', 'Soltas', [40, 45, 50, 55, 59, 64]),
+  Em: buildGuitarChord('Em', 'Em', [40, 47, 52, 55, 59, 64]),
+  G: buildGuitarChord('G', 'G', [43, 47, 50, 55, 59, 67]),
+  C: buildGuitarChord('C', 'C', [40, 48, 52, 55, 60, 64]),
+  D: buildGuitarChord('D', 'D', [42, 45, 50, 57, 62, 66]),
+  Am: buildGuitarChord('Am', 'Am', [40, 45, 52, 57, 60, 64]),
+  E5: buildGuitarChord('E5', 'E5 Rock', [40, 47, 52, 52, 59, 64]),
+};
 
 /**
  * Retorna a posição normalizada t ∈ [0, 1] onde 0 = mais grave (corda longa) e 1 = mais agudo (corda curta).

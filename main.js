@@ -3,8 +3,9 @@ import {
   lengthToContinuousFreq,
   SCALES,
   GUITAR_STANDARD_TUNING,
+  GUITAR_CHORDS,
 } from './scale.js';
-import { KarplusStrongSynth } from './karplusStrong.js';
+import { GuitarAudioEngine, SAMPLED_TIMBRES } from './guitarSampler.js';
 import {
   HandTracker,
   FINGERTIP_INDICES,
@@ -34,24 +35,34 @@ const btnUnlockAudio = document.getElementById('btn-unlock-audio');
 const btnCamera = document.getElementById('btn-camera');
 const btnPreset = document.getElementById('btn-preset');
 const btnGuitar = document.getElementById('btn-guitar');
+const btnPlayLock = document.getElementById('btn-play-lock');
 const btnUndo = document.getElementById('btn-undo');
 const btnClear = document.getElementById('btn-clear');
 const btnSettings = document.getElementById('btn-settings');
 const btnFullscreen = document.getElementById('btn-fullscreen');
+
+const chordBar = document.getElementById('chord-bar');
+const chordButtons = Array.from(document.querySelectorAll('.btn-chord'));
 
 const settingsPanel = document.getElementById('settings-panel');
 const btnCloseSettings = document.getElementById('btn-close-settings');
 const selectTimbre = document.getElementById('select-timbre');
 const selectScale = document.getElementById('select-scale');
 const selectSlide = document.getElementById('select-slide');
+const selectCamera = document.getElementById('select-camera');
+const selectCameraQuality = document.getElementById('select-camera-quality');
+const cameraResBadge = document.getElementById('camera-res-badge');
+const btnEnhanceVideo = document.getElementById('btn-enhance-video');
 const btnBlackBg = document.getElementById('btn-black-bg');
 const btnMouse = document.getElementById('btn-mouse');
 const btnFlipCamera = document.getElementById('btn-flip-camera');
 const videoOpacitySlider = document.getElementById('video-opacity');
 const reverbSlider = document.getElementById('reverb-mix');
+const ampDriveSlider = document.getElementById('amp-drive');
+const ampToneSlider = document.getElementById('amp-tone');
 
 // --- Estado global ---
-const synth = new KarplusStrongSynth();
+const synth = new GuitarAudioEngine();
 const tracker = new HandTracker();
 const segmenter = new PersonSegmenter();
 
@@ -62,11 +73,16 @@ let dpr = Math.min(window.devicePixelRatio || 1, 2);
 let cameraActive = false;
 let currentStream = null;
 let facingMode = 'user'; // 'user' (frontal espelhada) ou 'environment' (traseira)
+let selectedDeviceId = '';
+let cameraQuality = '1080p';
+let enhanceVideo = true;
 let blackBgMode = false;
 let videoOpacity = 1;
 let mouseMode = false;
+let playLockMode = false; // Quando true, bloqueia criação de cordas por pinça (só tocar!)
 
 let currentScaleId = 'hirajoshi';
+let currentGuitarChordId = 'open';
 let slideMode = 'continuous'; // 'continuous' (glissando livre) ou 'scale' (degraus da escala)
 
 let latestHands = [];
@@ -87,7 +103,8 @@ const prevFingertips = new Map();
 const fingertipTrails = new Map();
 const pluckCooldowns = new Map();
 
-const MIN_STRING_LENGTH = 60;
+const MIN_STRING_LENGTH = 85;   // Comprimento mínimo maior evita linhas curtas acidentais
+const MIN_HOLD_MS = 230;        // Tempo mínimo segurando antes de fixar no ar
 const GRAB_ENDPOINT_RADIUS = 38;
 const PLUCK_COOLDOWN_MS = 95;
 
@@ -174,10 +191,31 @@ function createStringObj(a, b, customNote = null, opts = {}) {
     thicknessScale: opts.thicknessScale || 1,
     timbreOverride: opts.timbreOverride || null,
     isGuitar: Boolean(opts.isGuitar),
+    stringNumber: opts.stringNumber || null,
     createdAt: performance.now(),
+    holdStartedAt: performance.now(),
     lastPluckedAt: 0,
     activeVoices: [],
   };
+}
+
+function updateChordBarVisibility() {
+  const hasGuitar = strings.some((s) => s.isGuitar);
+  chordBar.classList.toggle('hidden', !hasGuitar);
+}
+
+function setPlayLock(locked) {
+  playLockMode = Boolean(locked);
+  if (playLockMode) {
+    heldString = null;
+  }
+  btnPlayLock.textContent = playLockMode ? '🔒 Só Tocar' : '🔓 Criar + Tocar';
+  btnPlayLock.classList.toggle('btn-locked', playLockMode);
+  if (!mouseMode) {
+    hintText.textContent = playLockMode
+      ? 'Modo Só Tocar ativo: faça batidas livres sem risco de criar linhas • Clique em 🔒 ou tecla L para destravar'
+      : 'Segure a pinça (~0.2s) para criar corda • Use 🔒 Só Tocar para batidas rápidas sem linhas acidentais';
+  }
 }
 
 function addAirString(a, b, silent = false, customNote = null, opts = {}) {
@@ -187,6 +225,7 @@ function addAirString(a, b, silent = false, customNote = null, opts = {}) {
   const str = createStringObj(a, b, customNote, opts);
   strings.push(str);
   metricStrings.textContent = String(strings.length);
+  updateChordBarVisibility();
 
   if (!silent) {
     triggerPluck(str, 0.5, 0.36, 1);
@@ -196,7 +235,7 @@ function addAirString(a, b, silent = false, customNote = null, opts = {}) {
 
 function retuneAllStrings() {
   for (const str of strings) {
-    if (str.isGuitar) continue; // Mantém afinação real do violão (E A D G B E)
+    if (str.isGuitar) continue; // Mantém afinação real da guitarra (E A D G B E / Acorde)
     str.note = lengthToNote(str.length, width, currentScaleId);
     str.liveFreq = str.note.freq;
   }
@@ -222,6 +261,8 @@ function triggerPluck(str, pluckPos, velocity, direction = 1, useLiveFreq = fals
     pluckPos: Math.max(0.08, Math.min(0.92, pluckPos)),
     pan,
     timbreId: str.timbreOverride || synth.timbreId,
+    midi: useLiveFreq ? null : str.note.midi,
+    stringNumber: str.stringNumber,
   });
 
   if (voice) {
@@ -289,29 +330,94 @@ function createHarpPreset() {
     addAirString({ x: cx - span / 2, y }, { x: cx + span / 2, y }, true);
   }
   metricStrings.textContent = String(strings.length);
+  updateChordBarVisibility();
+}
+
+function syncAmpSlidersFromSynth() {
+  ampDriveSlider.value = String(Math.round(synth.drive * 100));
+  ampToneSlider.value = String(Math.round(synth.tone * 100));
+}
+
+function updateChordButtonsUI(chordId) {
+  for (const btn of chordButtons) {
+    btn.classList.toggle('btn-primary', btn.dataset.chord === chordId);
+  }
 }
 
 /**
- * Adiciona um violão real de 6 cordas com afinação padrão exata (E2 A2 D3 G3 B3 E4),
- * timbre Violão Nylon (Karplus-Strong) e calibres visuais proporcionais (bordões -> primas).
+ * Muda o acorde das 6 cordas da guitarra ao vivo (reafinando cada corda para a nota exata do acorde).
  */
-function createGuitarPreset() {
-  synth.unlock();
-  synth.setTimbre('nylon');
-  selectTimbre.value = 'nylon';
+async function applyGuitarChord(chordId, strumPreview = true) {
+  const chord = GUITAR_CHORDS[chordId] || GUITAR_CHORDS.open;
+  currentGuitarChordId = chord.id;
+  updateChordButtonsUI(chord.id);
+
+  const guitarStrings = strings.filter((s) => s.isGuitar);
+  if (guitarStrings.length !== 6) return;
+
+  const midis = chord.strings.map((s) => s.midi);
+  await synth.preloadInstrument(synth.timbreId, midis);
+
+  guitarStrings.forEach((str, idx) => {
+    const g = chord.strings[idx];
+    const t = idx / 5;
+    str.note = {
+      index: g.index,
+      name: g.name,
+      midi: g.midi,
+      freq: g.freq,
+      hue: g.hue,
+      pitchT: t,
+    };
+    str.liveFreq = g.freq;
+    str.glow = 0.9;
+  });
+
+  const label = chord.id === 'open' ? 'Soltas (E2 A2 D3 G3 B3 E4)' : `Acorde ${chord.label}`;
+  setStatus(`Guitarra 6 cordas · ${label}`, 'live');
+
+  if (strumPreview) {
+    guitarStrings.forEach((str, idx) => {
+      setTimeout(() => {
+        if (strings.includes(str)) {
+          triggerPluck(str, 0.48, 0.44, 1);
+        }
+      }, idx * 55);
+    });
+  }
+}
+
+/**
+ * Adiciona uma guitarra real de 6 cordas com samples gravados por corda,
+ * afinação padrão (ou acorde escolhido), calibres proporcionais e ativa o Modo Só Tocar.
+ */
+async function createGuitarPreset(chordId = 'open') {
+  await synth.unlock();
+
+  // Se estiver em timbre sintético, troca automaticamente para Guitarra Limpa (Real)
+  if (!SAMPLED_TIMBRES[synth.timbreId]) {
+    synth.setTimbre('electric_clean');
+    selectTimbre.value = 'electric_clean';
+    syncAmpSlidersFromSynth();
+  }
+
+  const chord = GUITAR_CHORDS[chordId] || GUITAR_CHORDS.open;
+  currentGuitarChordId = chord.id;
+  updateChordButtonsUI(chord.id);
+
   strings.length = 0;
 
-  const count = GUITAR_STANDARD_TUNING.length; // 6 cordas
+  const count = chord.strings.length; // 6 cordas
   const span = Math.min(width * 0.76, 860);
   const cx = width * 0.5;
-  const startY = height * 0.26;
-  const endY = height * 0.72;
-  // Leve inclinação natural de braço de violão (~16px)
+  const startY = height * 0.24;
+  const endY = height * 0.70;
+  // Leve inclinação natural de braço de guitarra (~16px)
   const tilt = Math.min(28, height * 0.035);
 
   const created = [];
   for (let i = 0; i < count; i++) {
-    const g = GUITAR_STANDARD_TUNING[i];
+    const g = chord.strings[i];
     const t = i / (count - 1);
     const y = startY + t * (endY - startY);
     const str = addAirString(
@@ -328,21 +434,30 @@ function createGuitarPreset() {
       },
       {
         thicknessScale: g.thickness,
-        timbreOverride: 'nylon',
+        timbreOverride: null, // Segue o timbre real selecionado (Clean, Rock, Distorção, Violão)
         isGuitar: true,
+        stringNumber: g.stringNumber,
       }
     );
     if (str) created.push(str);
   }
 
   metricStrings.textContent = String(strings.length);
-  setStatus('Violão 6 cordas ativo (E2 · A2 · D3 · G3 · B3 · E4)', 'live');
+  updateChordBarVisibility();
 
-  // Arpejo suave de confirmação (6ª até 1ª corda) para ouvir a afinação do violão
+  // Ativa "Só Tocar" automaticamente para permitir batidas rápidas sem criar linhas acidentais
+  setPlayLock(true);
+
+  const midis = chord.strings.map((s) => s.midi);
+  await synth.preloadInstrument(synth.timbreId, midis);
+
+  setStatus(`Guitarra 6 cordas ativa (🔒 Só Tocar · ${chord.label})`, 'live');
+
+  // Arpejo suave de confirmação (6ª até 1ª corda) para ouvir cada corda real da guitarra
   created.forEach((str, idx) => {
     setTimeout(() => {
       if (strings.includes(str)) {
-        triggerPluck(str, 0.52, 0.42, 1);
+        triggerPluck(str, 0.52, 0.45, 1);
       }
     }, idx * 75);
   });
@@ -446,91 +561,101 @@ function createHeldString(a, b, anchorHandId, dragHandId) {
 // --- Atualização das mãos (pinça 1 ou 2 mãos + reafinar + slide ao vivo + efeito elástico) ---
 function processHands(hands, now) {
   const handById = new Map(hands.map((h) => [h.id, h]));
-  const pinchingHands = hands.filter((h) => h.isPinching);
+  const pinchingHands = playLockMode ? [] : hands.filter((h) => h.isPinching);
 
-  if (!heldString) {
-    if (pinchingHands.length >= 2) {
-      const h0 = pinchingHands[0];
-      const h1 = pinchingHands[1];
-      heldString = createHeldString(h0.pinchPoint, h1.pinchPoint, h0.id, h1.id);
-    } else if (pinchingHands.length === 1) {
-      const h0 = pinchingHands[0];
-      // Primeiro tenta pegar a ponta de uma corda existente para reafinar; senão cria nova
-      heldString =
-        tryGrabExistingString(h0.pinchPoint, h0.id) ||
-        createHeldString(h0.pinchPoint, h0.pinchPoint, null, h0.id);
-    }
-  } else {
-    if (heldString.anchorHandId) {
-      const hA = handById.get(heldString.anchorHandId);
-      if (hA && hA.isPinching) {
-        heldString.a = { ...hA.pinchPoint };
-      } else {
-        heldString.anchorHandId = null;
+  if (playLockMode && heldString) {
+    heldString = null;
+  }
+
+  if (!playLockMode) {
+    if (!heldString) {
+      if (pinchingHands.length >= 2) {
+        const h0 = pinchingHands[0];
+        const h1 = pinchingHands[1];
+        heldString = createHeldString(h0.pinchPoint, h1.pinchPoint, h0.id, h1.id);
+        heldString.holdStartedAt = now;
+      } else if (pinchingHands.length === 1) {
+        const h0 = pinchingHands[0];
+        // Primeiro tenta pegar a ponta de uma corda existente para reafinar; senão cria nova
+        heldString =
+          tryGrabExistingString(h0.pinchPoint, h0.id) ||
+          createHeldString(h0.pinchPoint, h0.pinchPoint, null, h0.id);
+        heldString.holdStartedAt = now;
       }
-    }
-
-    if (heldString.dragHandId) {
-      const hB = handById.get(heldString.dragHandId);
-      if (hB && hB.isPinching) {
-        heldString.b = { ...hB.pinchPoint };
-      } else {
-        heldString.dragHandId = null;
-      }
-    }
-
-    if (!heldString.anchorHandId && heldString.dragHandId) {
-      const otherPinch = pinchingHands.find((h) => h.id !== heldString.dragHandId);
-      if (otherPinch) {
-        heldString.anchorHandId = otherPinch.id;
-        heldString.a = { ...otherPinch.pinchPoint };
-      }
-    } else if (heldString.anchorHandId && !heldString.dragHandId) {
-      const tempPt = heldString.a;
-      heldString.a = heldString.b;
-      heldString.b = tempPt;
-      heldString.dragHandId = heldString.anchorHandId;
-      heldString.anchorHandId = null;
-    }
-
-    // Atualiza comprimento, nota e aplica Slide / Pitch Bend ao vivo nas vozes que ainda estão soando!
-    heldString.length = Math.hypot(
-      heldString.b.x - heldString.a.x,
-      heldString.b.y - heldString.a.y
-    );
-    heldString.note = lengthToNote(heldString.length, width, currentScaleId);
-    heldString.liveFreq =
-      slideMode === 'continuous'
-        ? lengthToContinuousFreq(heldString.length, width, currentScaleId)
-        : heldString.note.freq;
-
-    if (heldString.activeVoices && heldString.activeVoices.length > 0) {
-      heldString.activeVoices = heldString.activeVoices.filter((v) => v.isActive());
-      for (const voice of heldString.activeVoices) {
-        voice.setFrequency(heldString.liveFreq);
-      }
-      if (heldString.activeVoices.length > 0) {
-        metricNote.textContent = `${heldString.note.name} (${Math.round(heldString.liveFreq)} Hz)`;
-      }
-    }
-
-    // Soltou todas as mãos -> fixa a corda no ar (ou descarta se curta demais)
-    if (!heldString.anchorHandId && !heldString.dragHandId) {
-      if (heldString.length >= MIN_STRING_LENGTH) {
-        const finalized = {
-          ...heldString,
-          createdAt: now,
-          anchorHandId: null,
-          dragHandId: null,
-          liveFreq: heldString.note.freq,
-        };
-        strings.push(finalized);
-        metricStrings.textContent = String(strings.length);
-        if (now - finalized.lastPluckedAt > 300) {
-          triggerPluck(finalized, 0.5, 0.34, 1);
+    } else {
+      if (heldString.anchorHandId) {
+        const hA = handById.get(heldString.anchorHandId);
+        if (hA && hA.isPinching) {
+          heldString.a = { ...hA.pinchPoint };
+        } else {
+          heldString.anchorHandId = null;
         }
       }
-      heldString = null;
+
+      if (heldString.dragHandId) {
+        const hB = handById.get(heldString.dragHandId);
+        if (hB && hB.isPinching) {
+          heldString.b = { ...hB.pinchPoint };
+        } else {
+          heldString.dragHandId = null;
+        }
+      }
+
+      if (!heldString.anchorHandId && heldString.dragHandId) {
+        const otherPinch = pinchingHands.find((h) => h.id !== heldString.dragHandId);
+        if (otherPinch) {
+          heldString.anchorHandId = otherPinch.id;
+          heldString.a = { ...otherPinch.pinchPoint };
+        }
+      } else if (heldString.anchorHandId && !heldString.dragHandId) {
+        const tempPt = heldString.a;
+        heldString.a = heldString.b;
+        heldString.b = tempPt;
+        heldString.dragHandId = heldString.anchorHandId;
+        heldString.anchorHandId = null;
+      }
+
+      // Atualiza comprimento, nota e aplica Slide / Pitch Bend ao vivo nas vozes que ainda estão soando!
+      heldString.length = Math.hypot(
+        heldString.b.x - heldString.a.x,
+        heldString.b.y - heldString.a.y
+      );
+      heldString.note = lengthToNote(heldString.length, width, currentScaleId);
+      heldString.liveFreq =
+        slideMode === 'continuous'
+          ? lengthToContinuousFreq(heldString.length, width, currentScaleId)
+          : heldString.note.freq;
+
+      if (heldString.activeVoices && heldString.activeVoices.length > 0) {
+        heldString.activeVoices = heldString.activeVoices.filter((v) => v.isActive());
+        for (const voice of heldString.activeVoices) {
+          voice.setFrequency(heldString.liveFreq);
+        }
+        if (heldString.activeVoices.length > 0) {
+          metricNote.textContent = `${heldString.note.name} (${Math.round(heldString.liveFreq)} Hz)`;
+        }
+      }
+
+      // Soltou todas as mãos -> fixa a corda no ar somente se foi intencional (comprimento + duração)
+      if (!heldString.anchorHandId && !heldString.dragHandId) {
+        const heldDuration = now - (heldString.holdStartedAt || now);
+        if (heldString.length >= MIN_STRING_LENGTH && heldDuration >= MIN_HOLD_MS) {
+          const finalized = {
+            ...heldString,
+            createdAt: now,
+            anchorHandId: null,
+            dragHandId: null,
+            liveFreq: heldString.note.freq,
+          };
+          strings.push(finalized);
+          metricStrings.textContent = String(strings.length);
+          updateChordBarVisibility();
+          if (now - finalized.lastPluckedAt > 300) {
+            triggerPluck(finalized, 0.5, 0.34, 1);
+          }
+        }
+        heldString = null;
+      }
     }
   }
 
@@ -672,7 +797,17 @@ function drawBackground(coverRect) {
       video.style.visibility = 'hidden';
       ctx.fillStyle = '#04060b';
       ctx.fillRect(0, 0, width, height);
-      segmenter.drawPerson(ctx, video, width, height, coverRect, videoOpacity, mirrored);
+      segmenter.drawPerson(
+        ctx,
+        video,
+        width,
+        height,
+        coverRect,
+        videoOpacity,
+        mirrored,
+        dpr,
+        enhanceVideo
+      );
       return;
     }
 
@@ -926,13 +1061,14 @@ function drawHands(hands) {
 
   for (const hand of hands) {
     const pts = hand.points;
+    const pinchingActive = hand.isPinching && !playLockMode;
 
-    ctx.strokeStyle = hand.isPinching
+    ctx.strokeStyle = pinchingActive
       ? 'rgba(192, 132, 252, 0.85)'
       : 'rgba(110, 231, 255, 0.55)';
     ctx.lineWidth = 2.4;
     ctx.lineCap = 'round';
-    ctx.shadowColor = hand.isPinching ? '#a855f7' : '#38bdf8';
+    ctx.shadowColor = pinchingActive ? '#a855f7' : '#38bdf8';
     ctx.shadowBlur = 8;
     ctx.beginPath();
     for (const [i, j] of HAND_CONNECTIONS) {
@@ -967,13 +1103,28 @@ function drawHands(hands) {
       ctx.fill();
     }
 
-    if (hand.isPinching) {
+    if (pinchingActive) {
       ctx.beginPath();
       ctx.arc(hand.pinchPoint.x, hand.pinchPoint.y, 15, 0, Math.PI * 2);
       ctx.strokeStyle = '#e9d5ff';
       ctx.lineWidth = 3;
       ctx.shadowColor = '#a855f7';
       ctx.shadowBlur = 18;
+      ctx.stroke();
+    } else if (!playLockMode && hand.pinchProgress > 0.08) {
+      // Arco de confirmação da pinça (~170ms) para evitar disparos acidentais
+      ctx.beginPath();
+      ctx.arc(
+        hand.pinchPoint.x,
+        hand.pinchPoint.y,
+        15,
+        -Math.PI / 2,
+        -Math.PI / 2 + Math.PI * 2 * hand.pinchProgress
+      );
+      ctx.strokeStyle = '#6ee7ff';
+      ctx.lineWidth = 3;
+      ctx.shadowColor = '#38bdf8';
+      ctx.shadowBlur = 12;
       ctx.stroke();
     }
   }
@@ -1138,26 +1289,130 @@ function stopCurrentCamera() {
   }
 }
 
-async function startCamera(requestedFacing = facingMode) {
+async function refreshCameraDeviceList(activeDeviceId = '') {
+  if (!navigator.mediaDevices?.enumerateDevices) return;
+  try {
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    const cameras = devices.filter((d) => d.kind === 'videoinput');
+    selectCamera.innerHTML = '';
+
+    if (cameras.length === 0) {
+      const opt = document.createElement('option');
+      opt.value = '';
+      opt.textContent = 'Padrão do sistema';
+      selectCamera.appendChild(opt);
+      return;
+    }
+
+    cameras.forEach((cam, idx) => {
+      const opt = document.createElement('option');
+      opt.value = cam.deviceId;
+      opt.textContent = cam.label || `Câmera ${idx + 1}`;
+      if (cam.deviceId === activeDeviceId) {
+        opt.selected = true;
+      }
+      selectCamera.appendChild(opt);
+    });
+  } catch {
+    // Ignora se navegador restringir enumerateDevices
+  }
+}
+
+async function requestBestCameraStream(requestedFacing, deviceId) {
+  const is1080 = cameraQuality === '1080p';
+  const baseTarget = deviceId
+    ? { deviceId: { exact: deviceId } }
+    : { facingMode: { ideal: requestedFacing } };
+
+  // Tenta em ordem decrescente: Full HD sem recorte -> HD 720p -> Padrão
+  const attempts = [
+    {
+      ...baseTarget,
+      width: is1080 ? { ideal: 1920, min: 1280 } : { ideal: 1280, min: 640 },
+      height: is1080 ? { ideal: 1080, min: 720 } : { ideal: 720, min: 480 },
+      frameRate: { ideal: 30, max: 60 },
+      resizeMode: 'none',
+    },
+    {
+      ...baseTarget,
+      width: { ideal: 1280 },
+      height: { ideal: 720 },
+      frameRate: { ideal: 30 },
+    },
+    deviceId ? { deviceId: { exact: deviceId } } : { facingMode: { ideal: requestedFacing } },
+  ];
+
+  let lastErr = null;
+  for (const videoConstraints of attempts) {
+    try {
+      return await navigator.mediaDevices.getUserMedia({
+        video: videoConstraints,
+        audio: false,
+      });
+    } catch (err) {
+      lastErr = err;
+      if (err.name === 'NotAllowedError' || err.name === 'SecurityError') {
+        throw err;
+      }
+    }
+  }
+  throw lastErr;
+}
+
+async function applyOptimalTrackSettings(track) {
+  if (!track || typeof track.getCapabilities !== 'function') return;
+  try {
+    const caps = track.getCapabilities();
+    const advanced = {};
+    if (Array.isArray(caps.focusMode) && caps.focusMode.includes('continuous')) {
+      advanced.focusMode = 'continuous';
+    }
+    if (Array.isArray(caps.exposureMode) && caps.exposureMode.includes('continuous')) {
+      advanced.exposureMode = 'continuous';
+    }
+    if (Array.isArray(caps.whiteBalanceMode) && caps.whiteBalanceMode.includes('continuous')) {
+      advanced.whiteBalanceMode = 'continuous';
+    }
+    if (Object.keys(advanced).length > 0) {
+      await track.applyConstraints({ advanced: [advanced] });
+    }
+  } catch {
+    // Nem todas as webcams aceitam applyConstraints avançadas
+  }
+}
+
+async function startCamera(requestedFacing = facingMode, deviceId = selectedDeviceId) {
   synth.unlock();
   overlay.classList.add('hidden');
-  setStatus('Solicitando acesso à câmera...', 'loading');
+  setStatus('Solicitando acesso à câmera em alta definição...', 'loading');
 
   try {
     stopCurrentCamera();
     facingMode = requestedFacing;
 
-    const stream = await navigator.mediaDevices.getUserMedia({
-      video: {
-        width: { ideal: 1280 },
-        height: { ideal: 720 },
-        facingMode: { ideal: facingMode },
-      },
-      audio: false,
-    });
+    const stream = await requestBestCameraStream(facingMode, deviceId);
     currentStream = stream;
     video.srcObject = stream;
     await video.play();
+
+    const videoTrack = stream.getVideoTracks()[0];
+    await applyOptimalTrackSettings(videoTrack);
+
+    const settings = videoTrack?.getSettings?.() || {};
+    if (settings.deviceId) {
+      selectedDeviceId = settings.deviceId;
+    }
+    await refreshCameraDeviceList(selectedDeviceId);
+
+    const actualW = settings.width || video.videoWidth;
+    const actualH = settings.height || video.videoHeight;
+    const actualFps = settings.frameRate ? Math.round(settings.frameRate) : null;
+    if (actualW && actualH) {
+      cameraResBadge.textContent = actualFps
+        ? `${actualW}×${actualH} · ${actualFps}fps`
+        : `${actualW}×${actualH}`;
+    }
+
     tracker.resetSmoothing();
 
     await synth.unlock();
@@ -1169,8 +1424,12 @@ async function startCamera(requestedFacing = facingMode) {
     btnCamera.textContent = 'Câmera ON';
     btnFlipCamera.textContent =
       facingMode === 'user' ? 'Câmera: Frontal' : 'Câmera: Traseira';
-    setStatus('MediaPipe Hands ativo (20 pts/mão)', 'live');
+    const resTag = actualW && actualH ? ` · ${actualW}×${actualH}` : '';
+    setStatus(`Rastreio 3D ativo${resTag}`, 'live');
     updateAudioBanner();
+
+    // Pré-carrega o instrumento real selecionado em segundo plano
+    synth.preloadInstrument(synth.timbreId);
   } catch (err) {
     console.error(err);
     setStatus(`Câmera indisponível (${err.name}). Usando modo Mouse.`, 'idle');
@@ -1187,29 +1446,60 @@ function enableMouseMode(active) {
     hintText.textContent =
       'Modo Mouse: arraste para criar corda • passe o cursor para tocar';
   } else {
-    hintText.textContent =
-      'Pinça 1 ou 2 mãos = esticar/reafinar • Toque com a outra mão + deslize ao vivo • Soltar = fixar';
+    setPlayLock(playLockMode);
   }
 }
 
+// Feedback de carregamento dos samples reais no HUD
+synth.onSampleStatus = (msg) => {
+  if (cameraActive || mouseMode) {
+    setStatus(msg, 'live');
+  }
+};
+
 // --- Eventos da UI ---
-btnStartCamera.addEventListener('click', () => startCamera('user'));
+btnStartCamera.addEventListener('click', () => startCamera('user', ''));
 btnStartMouse.addEventListener('click', async () => {
   await synth.unlock();
   overlay.classList.add('hidden');
   enableMouseMode(true);
-  setStatus('Modo Mouse/Toque ativo (Karplus-Strong)', 'live');
-  createHarpPreset();
+  await createGuitarPreset('open');
   updateAudioBanner();
 });
 
 btnCamera.addEventListener('click', () => {
-  if (!cameraActive) startCamera(facingMode);
+  if (!cameraActive) startCamera(facingMode, selectedDeviceId);
 });
 
 btnFlipCamera.addEventListener('click', () => {
   const next = facingMode === 'user' ? 'environment' : 'user';
-  startCamera(next);
+  selectedDeviceId = '';
+  startCamera(next, '');
+});
+
+selectCamera.addEventListener('change', (e) => {
+  selectedDeviceId = e.target.value;
+  if (cameraActive) {
+    startCamera(facingMode, selectedDeviceId);
+  }
+});
+
+selectCameraQuality.addEventListener('change', (e) => {
+  cameraQuality = e.target.value;
+  if (cameraActive) {
+    startCamera(facingMode, selectedDeviceId);
+  }
+});
+
+btnEnhanceVideo.addEventListener('click', () => {
+  enhanceVideo = !enhanceVideo;
+  video.classList.toggle('video-enhanced', enhanceVideo);
+  btnEnhanceVideo.textContent = `Melhorar Imagem: ${enhanceVideo ? 'ON' : 'OFF'}`;
+  btnEnhanceVideo.classList.toggle('btn-primary', enhanceVideo);
+});
+
+btnPlayLock.addEventListener('click', () => {
+  setPlayLock(!playLockMode);
 });
 
 btnSettings.addEventListener('click', () => {
@@ -1230,12 +1520,25 @@ btnFullscreen.addEventListener('click', () => {
   }
 });
 
-selectTimbre.addEventListener('change', (e) => {
-  synth.unlock();
+selectTimbre.addEventListener('change', async (e) => {
+  await synth.unlock();
   synth.setTimbre(e.target.value);
-  // Toca uma nota de demonstração curta ao trocar o timbre
-  const demoNote = SCALES[currentScaleId].notes[5];
-  synth.pluck(demoNote.freq, { velocity: 0.55, pluckPos: 0.5, pan: 0 });
+  syncAmpSlidersFromSynth();
+
+  // Pré-carrega o novo timbre e toca uma nota real de demonstração
+  if (SAMPLED_TIMBRES[e.target.value]) {
+    await synth.preloadInstrument(e.target.value, [40, 45, 50, 55, 59, 64]);
+  }
+  const demoFreq = GUITAR_STANDARD_TUNING[2].freq; // D3
+  synth.pluck(demoFreq, { velocity: 0.62, pluckPos: 0.45, pan: 0, midi: 50, stringNumber: 4 });
+});
+
+ampDriveSlider.addEventListener('input', (e) => {
+  synth.setDrive(Number(e.target.value) / 100);
+});
+
+ampToneSlider.addEventListener('input', (e) => {
+  synth.setTone(Number(e.target.value) / 100);
 });
 
 selectScale.addEventListener('change', (e) => {
@@ -1260,14 +1563,14 @@ btnBlackBg.addEventListener('click', async () => {
     });
     if (cameraActive) {
       setStatus(
-        blackBgMode ? 'MediaPipe Hands + Fundo Preto ativo' : 'MediaPipe Hands ativo (20 pts/mão)',
+        blackBgMode ? 'Rastreio 3D + Fundo Preto ativo' : 'Rastreio 3D ativo',
         'live'
       );
     }
   } else {
     video.style.visibility = 'visible';
     if (cameraActive) {
-      setStatus('MediaPipe Hands ativo (20 pts/mão)', 'live');
+      setStatus('Rastreio 3D ativo', 'live');
     }
   }
 });
@@ -1278,16 +1581,25 @@ btnMouse.addEventListener('click', () => {
 });
 
 btnPreset.addEventListener('click', createHarpPreset);
-btnGuitar.addEventListener('click', createGuitarPreset);
+btnGuitar.addEventListener('click', () => createGuitarPreset(currentGuitarChordId));
+
+for (const btn of chordButtons) {
+  btn.addEventListener('click', () => {
+    synth.unlock();
+    applyGuitarChord(btn.dataset.chord, true);
+  });
+}
 
 btnUndo.addEventListener('click', () => {
   strings.pop();
   metricStrings.textContent = String(strings.length);
+  updateChordBarVisibility();
 });
 
 btnClear.addEventListener('click', () => {
   strings.length = 0;
   metricStrings.textContent = '0';
+  updateChordBarVisibility();
 });
 
 videoOpacitySlider.addEventListener('input', (e) => {
@@ -1299,15 +1611,28 @@ reverbSlider.addEventListener('input', (e) => {
   synth.setReverbMix(Number(e.target.value) / 100);
 });
 
+const CHORD_KEYS = ['open', 'Em', 'G', 'C', 'D', 'Am', 'E5'];
+
 window.addEventListener('keydown', (e) => {
+  if (e.target && ['INPUT', 'SELECT', 'TEXTAREA'].includes(e.target.tagName)) return;
+
   if (e.key === 'c' || e.key === 'C') {
     strings.length = 0;
     metricStrings.textContent = '0';
+    updateChordBarVisibility();
   } else if (e.key === 'z' || e.key === 'Z') {
     strings.pop();
     metricStrings.textContent = String(strings.length);
+    updateChordBarVisibility();
+  } else if (e.key === 'l' || e.key === 'L') {
+    setPlayLock(!playLockMode);
   } else if (e.key === 'Escape') {
     settingsPanel.classList.add('hidden');
     btnSettings.classList.remove('btn-primary');
+  } else if (e.key >= '1' && e.key <= '7') {
+    const chordId = CHORD_KEYS[Number(e.key) - 1];
+    if (chordId && strings.some((s) => s.isGuitar)) {
+      applyGuitarChord(chordId, true);
+    }
   }
 });

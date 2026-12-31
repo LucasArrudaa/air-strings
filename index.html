@@ -3,12 +3,12 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Air Strings — Harpa no Ar (MediaPipe + Karplus-Strong)</title>
+  <title>Air Strings — Guitarra & Harpa no Ar (MediaPipe + Samples Reais)</title>
   <link rel="stylesheet" href="./style.css" />
 </head>
 <body>
   <div id="app">
-    <video id="webcam" autoplay playsinline muted></video>
+    <video id="webcam" class="video-enhanced" autoplay playsinline muted></video>
     <canvas id="stage"></canvas>
 
     <!-- HUD Superior -->
@@ -51,17 +51,43 @@
 
       <div class="settings-grid">
         <label class="field">
-          <span>Timbre (Karplus-Strong)</span>
+          <span>Instrumento / Timbre</span>
           <select id="select-timbre">
-            <option value="harp" selected>Harpa Cristalina</option>
-            <option value="nylon">Violão Nylon</option>
-            <option value="koto">Koto / Metálico</option>
-            <option value="bass">Baixo Profundo</option>
+            <optgroup label="🎸 Sons Reais (Samples Gravados)">
+              <option value="electric_clean" selected>Guitarra Limpa (Real)</option>
+              <option value="electric_overdrive">Guitarra Overdrive / Rock (Real)</option>
+              <option value="electric_distortion">Guitarra Distorção / Metal (Real)</option>
+              <option value="acoustic_steel">Violão Aço (Real)</option>
+              <option value="acoustic_nylon">Violão Nylon (Real)</option>
+            </optgroup>
+            <optgroup label="✨ Síntese Física (Offline)">
+              <option value="harp">Harpa Cristalina (Sintética)</option>
+              <option value="nylon">Violão Nylon (Sintético)</option>
+              <option value="koto">Koto / Metálico (Sintético)</option>
+              <option value="bass">Baixo Profundo (Sintético)</option>
+            </optgroup>
           </select>
         </label>
 
+        <label class="slider-row">
+          <span>Drive / Distorção</span>
+          <input id="amp-drive" type="range" min="0" max="100" value="8" />
+        </label>
+
+        <label class="slider-row">
+          <span>Tone / Brilho</span>
+          <input id="amp-tone" type="range" min="0" max="100" value="72" />
+        </label>
+
+        <label class="slider-row">
+          <span>Reverb Espacial</span>
+          <input id="reverb-mix" type="range" min="0" max="80" value="32" />
+        </label>
+
+        <div class="settings-divider"></div>
+
         <label class="field">
-          <span>Escala (24 notas)</span>
+          <span>Escala (cordas livres)</span>
           <select id="select-scale">
             <option value="hirajoshi" selected>Hirajoshi (C D E♭ G A♭)</option>
             <option value="pentatonic_major">Pentatônica Maior</option>
@@ -78,7 +104,25 @@
           </select>
         </label>
 
+        <div class="settings-divider"></div>
+
+        <label class="field">
+          <span>Dispositivo de Câmera</span>
+          <select id="select-camera">
+            <option value="">Padrão do sistema</option>
+          </select>
+        </label>
+
+        <label class="field">
+          <span>Qualidade do Vídeo <span id="camera-res-badge" class="res-badge"></span></span>
+          <select id="select-camera-quality">
+            <option value="1080p" selected>Full HD (1080p · Melhor nitidez)</option>
+            <option value="720p">HD (720p · Mais FPS)</option>
+          </select>
+        </label>
+
         <div class="settings-toggles">
+          <button id="btn-enhance-video" class="btn btn-primary" type="button">Melhorar Imagem: ON</button>
           <button id="btn-black-bg" class="btn" type="button">Fundo Preto: OFF</button>
           <button id="btn-mouse" class="btn" type="button">Modo Mouse: OFF</button>
           <button id="btn-flip-camera" class="btn" type="button">Câmera: Frontal</button>
@@ -88,27 +132,35 @@
           <span>Opacidade Vídeo</span>
           <input id="video-opacity" type="range" min="0" max="100" value="100" />
         </label>
-
-        <label class="slider-row">
-          <span>Reverb Espacial</span>
-          <input id="reverb-mix" type="range" min="0" max="80" value="32" />
-        </label>
       </div>
     </aside>
 
     <!-- Barra Inferior Compacta -->
     <footer class="hud-bottom">
+      <!-- Barra rápida de acordes (aparece quando o preset Guitarra está ativo) -->
+      <div id="chord-bar" class="chord-bar hidden" role="group" aria-label="Acordes da Guitarra">
+        <span class="chord-bar-label">Acorde:</span>
+        <button class="btn btn-chord btn-primary" data-chord="open" type="button">Soltas</button>
+        <button class="btn btn-chord" data-chord="Em" type="button">Em</button>
+        <button class="btn btn-chord" data-chord="G" type="button">G</button>
+        <button class="btn btn-chord" data-chord="C" type="button">C</button>
+        <button class="btn btn-chord" data-chord="D" type="button">D</button>
+        <button class="btn btn-chord" data-chord="Am" type="button">Am</button>
+        <button class="btn btn-chord" data-chord="E5" type="button">E5 Rock</button>
+      </div>
+
       <div class="controls">
         <button id="btn-camera" class="btn btn-primary" type="button">Câmera</button>
+        <button id="btn-guitar" class="btn" type="button">🎸 Guitarra (6)</button>
         <button id="btn-preset" class="btn" type="button">Harpa (6)</button>
-        <button id="btn-guitar" class="btn" type="button">🎸 Adicionar Violão</button>
+        <button id="btn-play-lock" class="btn" type="button" title="Travar criação de cordas para tocar sem riscos (L)">🔓 Criar + Tocar</button>
         <button id="btn-undo" class="btn" type="button" title="Desfazer (Z)">Desfazer</button>
         <button id="btn-clear" class="btn btn-danger" type="button" title="Limpar (C)">Limpar</button>
-        <button id="btn-settings" class="btn" type="button" title="Ajustes de timbre, escala e câmera">⚙️ Ajustes</button>
+        <button id="btn-settings" class="btn" type="button" title="Ajustes de timbre, amp e câmera">⚙️ Ajustes</button>
         <button id="btn-fullscreen" class="btn btn-icon" type="button" title="Tela cheia">⛶</button>
       </div>
       <div class="hint" id="hint-text">
-        Pinça 1 ou 2 mãos = esticar/reafinar &bull; Toque com a outra mão + deslize ao vivo &bull; Soltar = fixar
+        Segure a pinça (~0.2s) para criar corda &bull; Use 🔒 Só Tocar para batidas rápidas sem linhas acidentais
       </div>
     </footer>
 
@@ -117,20 +169,19 @@
       <div class="overlay-card">
         <h2>Air Strings</h2>
         <p class="subtitle">
-          Instrumento de cordas no ar com <strong>MediaPipe Hand Landmarker</strong>, síntese física
-          <strong>Karplus-Strong (1983)</strong> sem samples e <strong>Canvas 2D</strong>.
+          Guitarra e harpa no ar com <strong>MediaPipe Hands 3D</strong>, <strong>samples reais de guitarra/violão</strong>, amplificador Web Audio e <strong>Canvas 2D</strong>.
         </p>
         <ul class="instructions">
-          <li><span>1</span> <strong>Pinça com 1 ou 2 mãos</strong> para esticar uma corda — ou pegue a ponta de uma corda pronta para reafinar.</li>
-          <li><span>2</span> <strong>Toque com a outra mão enquanto segura</strong> e estique/encurte para fazer <strong>slide ao vivo</strong>!</li>
-          <li><span>3</span> <strong>Solte a pinça</strong> para fixar no ar. Ajuste timbres, escalas e câmera em <strong>⚙️ Ajustes</strong>.</li>
+          <li><span>1</span> Clique em <strong>🎸 Guitarra (6)</strong> para tocar com <strong>sons reais</strong> por corda e trocar acordes ao vivo.</li>
+          <li><span>2</span> Para criar novas cordas, faça <strong>pinça firme (~0.2s)</strong> e estique — movimentos rápidos são ignorados!</li>
+          <li><span>3</span> Ative <strong>🔒 Só Tocar</strong> para fazer batidas livres e ajuste <strong>Drive, Tone e Câmera Full HD</strong> em <strong>⚙️ Ajustes</strong>.</li>
         </ul>
         <div class="overlay-actions">
           <button id="btn-start-camera" class="btn btn-primary btn-lg" type="button">Iniciar com Câmera</button>
           <button id="btn-start-mouse" class="btn btn-lg" type="button">Testar com Mouse / Toque</button>
         </div>
         <p class="note">
-          Processamento 100% local no navegador. Nenhum vídeo ou áudio sai do seu dispositivo.
+          Câmera processada 100% local no navegador. Nenhum vídeo sai do seu dispositivo.
         </p>
       </div>
     </div>

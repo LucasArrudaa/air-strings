@@ -117,13 +117,24 @@ export class PersonSegmenter {
 
   /**
    * Desenha apenas a pessoa recortada (espelhada ou normal, com object-fit: cover) sobre o canvas alvo.
-   * Retorna true se desenhou com sucesso.
+   * Usa resolução HiDPI (dpr) + imageSmoothingQuality='high' para preservar máxima nitidez da webcam.
    */
-  drawPerson(targetCtx, video, width, height, coverRect, opacity = 1, mirrored = true) {
+  drawPerson(
+    targetCtx,
+    video,
+    width,
+    height,
+    coverRect,
+    opacity = 1,
+    mirrored = true,
+    dpr = 1,
+    enhanced = true
+  ) {
     if (!this.hasMask || video.readyState < 2) return false;
 
-    const pw = Math.max(1, Math.floor(width));
-    const ph = Math.max(1, Math.floor(height));
+    const scale = Math.max(1, Math.min(2, dpr));
+    const pw = Math.max(1, Math.floor(width * scale));
+    const ph = Math.max(1, Math.floor(height * scale));
     if (this.personCanvas.width !== pw || this.personCanvas.height !== ph) {
       this.personCanvas.width = pw;
       this.personCanvas.height = ph;
@@ -133,22 +144,26 @@ export class PersonSegmenter {
     const { dx, dy, dw, dh } = coverRect;
 
     pCtx.save();
+    pCtx.setTransform(scale, 0, 0, scale, 0, 0);
     pCtx.globalCompositeOperation = 'source-over';
-    pCtx.clearRect(0, 0, pw, ph);
+    pCtx.imageSmoothingEnabled = true;
+    pCtx.imageSmoothingQuality = 'high';
+    pCtx.clearRect(0, 0, width, height);
 
     let drawX = dx;
     if (mirrored) {
-      pCtx.translate(pw, 0);
+      pCtx.translate(width, 0);
       pCtx.scale(-1, 1);
-      drawX = pw - dx - dw;
+      drawX = width - dx - dw;
     }
 
-    // 1. Desenha o frame da câmera
+    // 1. Desenha o frame da câmera em alta nitidez (com melhoria opcional de contraste/brilho)
+    pCtx.filter = enhanced ? 'contrast(1.07) saturate(1.08) brightness(1.04)' : 'none';
     pCtx.drawImage(video, drawX, dy, dw, dh);
 
     // 2. Recorta mantendo apenas a pessoa (destination-in com leve blur nas bordas)
     pCtx.globalCompositeOperation = 'destination-in';
-    pCtx.filter = 'blur(2px)';
+    pCtx.filter = 'blur(1.5px)';
     pCtx.drawImage(this.maskCanvas, drawX, dy, dw, dh);
     pCtx.filter = 'none';
     pCtx.restore();
@@ -156,6 +171,8 @@ export class PersonSegmenter {
     // 3. Compõe a pessoa recortada no canvas principal sobre o fundo preto
     targetCtx.save();
     targetCtx.globalAlpha = opacity;
+    targetCtx.imageSmoothingEnabled = true;
+    targetCtx.imageSmoothingQuality = 'high';
     targetCtx.drawImage(this.personCanvas, 0, 0, width, height);
     targetCtx.restore();
     return true;

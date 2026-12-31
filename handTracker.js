@@ -1,6 +1,7 @@
 /**
  * Wrapper para o MediaPipe Hand Landmarker do Google (21 pontos por mão).
- * Inclui Filtro One-Euro adaptativo para eliminar tremor sem adicionar lag em movimentos rápidos.
+ * Inclui Filtro One-Euro adaptativo + detecção de pinça 3D com debounce temporal,
+ * filtro anti-punho e filtro anti-movimento brusco para eliminar linhas fantasma.
  */
 
 const TASKS_VISION_CDN =
@@ -34,6 +35,13 @@ export const HAND_CONNECTIONS = [
   [13, 17], [17, 18], [18, 19], [19, 20], // Mínimo
   [0, 17],                              // Base da palma
 ];
+
+// Parâmetros anti-fantasma para pinça intencional
+const PINCH_ENTER_RATIO_3D = 0.31;     // Distância 3D normalizada para iniciar pinça
+const PINCH_EXIT_RATIO_3D = 0.45;      // Histerese para soltar pinça
+const PINCH_CONFIRM_MS = 170;          // Tempo mínimo segurando a pinça antes de ativar
+const PINCH_RELEASE_GRACE_MS = 70;     // Tolerância contra 1-2 frames ruidosos enquanto segura
+const MAX_START_SPEED_NORM = 1.65;     // Velocidade máxima da mão (larguras de tela/s) para iniciar pinça
 
 /**
  * Filtro One-Euro (Casiez et al., 2012):
@@ -72,13 +80,39 @@ class OneEuroFilter1D {
   }
 }
 
+function dist3D(a, b) {
+  return Math.hypot(a.x - b.x, a.y - b.y, (a.z || 0) - (b.z || 0));
+}
+
+/**
+ * Verifica se a mão está fechada em punho (médio, anelar e mínimo dobrados para dentro da palma).
+ * Evita disparar pinça quando o usuário fecha a mão ou passa rápido de lado.
+ */
+function isClosedFist(worldOrLm) {
+  const wrist = worldOrLm[0];
+  const pairs = [
+    [12, 9],  // Médio: ponta vs base
+    [16, 13], // Anelar: ponta vs base
+    [20, 17], // Mínimo: ponta vs base
+  ];
+  let curledCount = 0;
+  for (const [tipIdx, mcpIdx] of pairs) {
+    const dTip = dist3D(worldOrLm[tipIdx], wrist);
+    const dMcp = dist3D(worldOrLm[mcpIdx], wrist);
+    if (dTip < dMcp * 1.08) {
+      curledCount++;
+    }
+  }
+  return curledCount >= 3;
+}
+
 export class HandTracker {
   constructor() {
     this.landmarker = null;
     this.lastVideoTime = -1;
     this.lastDetectTs = 0;
-    this.pinchStates = new Map(); // handKey -> boolean (histerese de pinça)
-    this.filters = new Map(); // handKey -> Array<{ fx, fy }>
+    this.pinchMeta = new Map(); // handKey -> { active, candidateSince, lostSince, prevWrist }
+    this.filters = new Map();   // handKey -> Array<{ fx, fy }>
     this.lastInferenceMs = 0;
   }
 
@@ -91,41 +125,42 @@ export class HandTracker {
 
     const vision = await FilesetResolver.forVisionTasks(WASM_ROOT);
 
+    const commonOptions = {
+      runningMode: 'VIDEO',
+      numHands: 2,
+      minHandDetectionConfidence: 0.62,
+      minHandPresenceConfidence: 0.62,
+      minTrackingConfidence: 0.65,
+    };
+
     try {
       this.landmarker = await HandLandmarker.createFromOptions(vision, {
+        ...commonOptions,
         baseOptions: {
           modelAssetPath: HAND_MODEL_URL,
           delegate: 'GPU',
         },
-        runningMode: 'VIDEO',
-        numHands: 2,
-        minHandDetectionConfidence: 0.45,
-        minHandPresenceConfidence: 0.45,
-        minTrackingConfidence: 0.45,
       });
     } catch {
       this.landmarker = await HandLandmarker.createFromOptions(vision, {
+        ...commonOptions,
         baseOptions: {
           modelAssetPath: HAND_MODEL_URL,
           delegate: 'CPU',
         },
-        runningMode: 'VIDEO',
-        numHands: 2,
-        minHandDetectionConfidence: 0.45,
-        minHandPresenceConfidence: 0.45,
-        minTrackingConfidence: 0.45,
       });
     }
   }
 
   resetSmoothing() {
     this.filters.clear();
-    this.pinchStates.clear();
+    this.pinchMeta.clear();
     this.lastVideoTime = -1;
   }
 
   /**
-   * Processa o quadro atual do vídeo e retorna as mãos detectadas com suavização One-Euro.
+   * Processa o quadro atual do vídeo e retorna as mãos detectadas com suavização One-Euro
+   * e detecção robusta de pinça 3D.
    */
   detect(video, width, height, coverRect = null, mirrored = true) {
     if (!this.landmarker || video.readyState < 2) {
@@ -148,6 +183,7 @@ export class HandTracker {
     const seenKeys = new Set();
 
     const rawHands = result.landmarks || [];
+    const worldHands = result.worldLandmarks || [];
     const handednessList = result.handednesses || [];
 
     const dx = coverRect ? coverRect.dx : 0;
@@ -157,7 +193,13 @@ export class HandTracker {
 
     for (let i = 0; i < rawHands.length; i++) {
       const lm = rawHands[i];
-      const label = handednessList[i]?.[0]?.categoryName || `Hand${i}`;
+      const wlm = worldHands[i] || lm;
+      const handedness = handednessList[i]?.[0];
+      const confidence = handedness?.score ?? 1;
+      // Ignora detecções com confiança baixa (comum em motion blur)
+      if (confidence < 0.58) continue;
+
+      const label = handedness?.categoryName || `Hand${i}`;
       const handKey = seenKeys.has(label) ? `${label}_${i}` : label;
       seenKeys.add(handKey);
 
@@ -181,24 +223,76 @@ export class HandTracker {
         };
       });
 
-      // Mede tamanho de referência da palma (pulso 0 até base do dedo médio 9)
-      const palmSize = Math.hypot(
-        points[9].x - points[0].x,
-        points[9].y - points[0].y
+      // Cálculo 3D real usando worldLandmarks (em metros, imune à rotação de perfil da mão!)
+      const palm3D = Math.max(
+        0.03,
+        dist3D(wlm[0], wlm[9]),
+        dist3D(wlm[5], wlm[17]) * 1.15
       );
-      const refSize = Math.max(24, palmSize);
+      const pinchDist3D = dist3D(wlm[4], wlm[8]);
+      const pinchRatio = pinchDist3D / palm3D;
 
-      // Distância entre ponta do polegar (4) e ponta do indicador (8)
-      const pinchDist = Math.hypot(
-        points[4].x - points[8].x,
-        points[4].y - points[8].y
+      // Calcula velocidade da mão (pulso + ponta do indicador) para barrar movimentos bruscos
+      let meta = this.pinchMeta.get(handKey);
+      if (!meta) {
+        meta = {
+          active: false,
+          candidateSince: 0,
+          lostSince: 0,
+          prevPos: { x: points[8].x, y: points[8].y },
+        };
+        this.pinchMeta.set(handKey, meta);
+      }
+
+      const safeDt = Math.max(0.008, Math.min(0.12, dtSec));
+      const movePx = Math.hypot(
+        points[8].x - meta.prevPos.x,
+        points[8].y - meta.prevPos.y
       );
-      const pinchRatio = pinchDist / refSize;
+      const speedNorm = (movePx / Math.max(1, width)) / safeDt;
+      meta.prevPos = { x: points[8].x, y: points[8].y };
 
-      // Histerese para evitar flicker ao abrir/fechar a pinça
-      const wasPinching = this.pinchStates.get(handKey) || false;
-      const isPinching = wasPinching ? pinchRatio < 0.47 : pinchRatio < 0.34;
-      this.pinchStates.set(handKey, isPinching);
+      const fist = isClosedFist(wlm);
+      const isFastMove = speedNorm > MAX_START_SPEED_NORM;
+
+      let pinchProgress = 0;
+
+      if (meta.active) {
+        // Já está em pinça: usa histerese + pequena janela de graça para não soltar por 1 frame ruidoso
+        if (pinchRatio < PINCH_EXIT_RATIO_3D) {
+          meta.lostSince = 0;
+          pinchProgress = 1;
+        } else {
+          if (!meta.lostSince) meta.lostSince = t0;
+          if (t0 - meta.lostSince >= PINCH_RELEASE_GRACE_MS) {
+            meta.active = false;
+            meta.candidateSince = 0;
+            meta.lostSince = 0;
+            pinchProgress = 0;
+          } else {
+            pinchProgress = 1;
+          }
+        }
+      } else {
+        // Não está em pinça ainda: exige distância 3D fechada, sem punho fechado, sem movimento brusco,
+        // e mantida continuamente por PINCH_CONFIRM_MS
+        const validCandidate =
+          pinchRatio < PINCH_ENTER_RATIO_3D && !fist && !isFastMove;
+
+        if (validCandidate) {
+          if (!meta.candidateSince) meta.candidateSince = t0;
+          const elapsed = t0 - meta.candidateSince;
+          pinchProgress = Math.min(1, elapsed / PINCH_CONFIRM_MS);
+          if (elapsed >= PINCH_CONFIRM_MS) {
+            meta.active = true;
+            meta.lostSince = 0;
+            pinchProgress = 1;
+          }
+        } else {
+          meta.candidateSince = 0;
+          pinchProgress = 0;
+        }
+      }
 
       const pinchPoint = {
         x: (points[4].x + points[8].x) * 0.5,
@@ -209,16 +303,19 @@ export class HandTracker {
         id: handKey,
         label,
         points,
-        isPinching,
+        isPinching: meta.active,
+        pinchProgress,
         pinchRatio,
         pinchPoint,
+        speedNorm,
+        isFist: fist,
       });
     }
 
     // Limpa estados e filtros antigos de mãos que saíram do quadro
-    for (const key of this.pinchStates.keys()) {
+    for (const key of this.pinchMeta.keys()) {
       if (!seenKeys.has(key)) {
-        this.pinchStates.delete(key);
+        this.pinchMeta.delete(key);
         this.filters.delete(key);
       }
     }
