@@ -1158,27 +1158,14 @@ export default function App() {
 
     function drawHands(hands) {
       ctx.save();
-      for (const trail of rt.fingertipTrails.values()) {
-        if (trail.length < 2) continue;
-        ctx.beginPath();
-        ctx.moveTo(trail[0].x, trail[0].y);
-        for (let i = 1; i < trail.length; i++) ctx.lineTo(trail[i].x, trail[i].y);
-        ctx.strokeStyle = 'rgba(110, 231, 255, 0.45)';
-        ctx.lineWidth = 2.5;
-        ctx.lineCap = 'round';
-        ctx.stroke();
-      }
-
       for (const hand of hands) {
         const pts = hand.points;
         const pinchingActive = hand.isPinching && !rt.playLockMode;
 
-        ctx.strokeStyle = pinchingActive
-          ? 'rgba(251, 191, 36, 0.85)'
-          : 'rgba(110, 231, 255, 0.55)';
+        ctx.strokeStyle = 'rgba(239, 68, 68, 0.88)';
         ctx.lineWidth = 2.4;
         ctx.lineCap = 'round';
-        ctx.shadowColor = pinchingActive ? '#f59e0b' : '#38bdf8';
+        ctx.shadowColor = '#ef4444';
         ctx.shadowBlur = 8;
         ctx.beginPath();
         for (const [i, j] of HAND_CONNECTIONS) {
@@ -1187,16 +1174,10 @@ export default function App() {
         }
         ctx.stroke();
 
-        ctx.shadowBlur = 0;
-        ctx.beginPath();
-        ctx.arc(pts[0].x, pts[0].y, 4.5, 0, Math.PI * 2);
-        ctx.fillStyle = 'rgba(226, 232, 240, 0.75)';
-        ctx.fill();
-
         for (const idx of ACTIVE_POINT_INDICES) {
           const pt = pts[idx];
           const isTip = FINGERTIP_INDICES.includes(idx);
-          const color = FINGER_COLORS[getFingerGroup(idx)] || '#6ee7ff';
+          const color = '#22c55e';
 
           ctx.beginPath();
           ctx.arc(pt.x, pt.y, isTip ? 6.5 : 4.5, 0, Math.PI * 2);
@@ -1207,7 +1188,7 @@ export default function App() {
 
           ctx.beginPath();
           ctx.arc(pt.x, pt.y, isTip ? 2.6 : 1.7, 0, Math.PI * 2);
-          ctx.fillStyle = '#ffffff';
+          ctx.fillStyle = '#dcfce7';
           ctx.shadowBlur = 0;
           ctx.fill();
         }
@@ -1215,10 +1196,10 @@ export default function App() {
         if (hand.palmCenter) {
           ctx.beginPath();
           ctx.arc(hand.palmCenter.x, hand.palmCenter.y, 7, 0, Math.PI * 2);
-          ctx.fillStyle = 'rgba(34, 211, 238, 0.32)';
-          ctx.strokeStyle = '#22d3ee';
+          ctx.fillStyle = 'rgba(34, 197, 94, 0.35)';
+          ctx.strokeStyle = '#22c55e';
           ctx.lineWidth = 2;
-          ctx.shadowColor = '#22d3ee';
+          ctx.shadowColor = '#22c55e';
           ctx.shadowBlur = 12;
           ctx.fill();
           ctx.stroke();
